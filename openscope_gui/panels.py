@@ -16,7 +16,8 @@ the unit reports".
   a state update never overwrites text being typed and never sends (code review
   2026-11-23 Q-1).
 * `PlaceholderPanel`: one line of text, for a mode whose controls come later
-  (Signal generator stage-285; the Multimeter panel came in stage-275).
+  (no tab uses it since stage-285: Multimeter stage-275, Signal generator
+  stage-285).
 """
 from __future__ import annotations
 

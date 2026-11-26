@@ -616,15 +616,15 @@ class TestStage260Window(WindowCase):
             self.assertIs(w.stack.widget(mode), p)
             self.assertEqual(p.mode, mode)
 
-    def test_placeholder_names_stage_285_and_the_meter_panel_is_real(self):
-        # stage-275: the Multimeter placeholder is gone
+    def test_no_placeholder_is_left(self):
+        # stage-275: the Multimeter placeholder went; stage-285: the Signal generator one
         from openscope_gui.meter_panel import MeterPanel
+        from openscope_gui.siggen_panel import SiggenPanel
         self.assertIsInstance(self.win.panels[1], MeterPanel)
-        self.assertIsInstance(self.win.panels[2], PlaceholderPanel)
-        self.assertIn("stage 285", self.win.panels[2].text())
-        self.assertIn("stage 285", self.win.gen_view.findChild(QtWidgets.QLabel).text())
+        self.assertIsInstance(self.win.panels[2], SiggenPanel)
+        self.assertFalse([p for p in self.win.panels.values() if isinstance(p, PlaceholderPanel)])
         texts = " ".join(l.text() for l in self.win.findChildren(QtWidgets.QLabel))
-        self.assertNotRegex(texts, r"stage (08[89]|275)")
+        self.assertNotRegex(texts, r"stage \d")
 
     def test_disconnect_clears_all_panels_and_the_meter(self):
         self.connect(mode=1)

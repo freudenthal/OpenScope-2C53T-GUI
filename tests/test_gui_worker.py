@@ -870,5 +870,155 @@ class TestWorkerStage275(unittest.TestCase):
                 self.assertEqual(self.states(), ["connected"])
 
 
+def gen_state(on=False, hz=1000, owner=None):
+    owner = (2 if on else 0) if owner is None else owner
+    return proto.SiggenState(1, 1, hz * 1000, 2000, 50, on, owner, hz * 1000 if on else 0)
+
+
+class SiggenDevice(FakeDevice):
+    """FakeDevice with the stage-282 generator: set_siggen clamps like the
+    firmware (1 Hz .. 50 kHz) and keeps the unit's value for None."""
+
+    def __init__(self, *a, gens=None, **kw):
+        super().__init__(*a, **kw)
+        self.gens = gens or [gen_state()]
+
+    def siggen(self):
+        self.calls.append("siggen")
+        return self._next(self.gens)
+
+    def set_siggen(self, waveform=None, freq_hz=None, amp_v=None, duty_pct=None, output_on=None):
+        self.calls.append(("set_siggen", waveform, freq_hz, amp_v, duty_pct, output_on))
+        if self.set_error is not None:
+            raise self.set_error
+        cur = self.gens[-1]
+        hz = cur.freq_mhz // 1000 if freq_hz is None else max(1, min(50000, int(round(freq_hz))))
+        on = cur.output_on if output_on is None else bool(output_on)
+        self.gens = [proto.SiggenState(1, cur.waveform if waveform is None else waveform, hz * 1000,
+                                       cur.amp_mvpp, cur.duty_pct, on, 2 if on else 0, hz * 1000 if on else 0)]
+        return self.gens[0]
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6/numpy not installed (pip install -e .[gui])")
+class TestWorkerStage285(unittest.TestCase):
+    """GET_SIGGEN polling and the siggen setter (stage-285)."""
+    setUpClass = TestWorker.setUpClass
+    states = TestWorker.states
+
+    def make(self, opener, **kw):
+        w = TestWorker.make(self, opener, **kw)
+        self.gens = []
+        w.siggen.connect(lambda s: self.gens.append(s))
+        return w
+
+    def test_generator_mode_reads_get_siggen_each_status_s(self):
+        clock = Clock()
+        dev = SiggenDevice(mode=2)
+        w = self.make(Opener(dev), status_s=0.5, clock=clock)
+        for _ in range(4):                                  # same instant: one read
+            w.step()
+        self.assertEqual(dev.calls.count("siggen"), 1)
+        for _ in range(10):                                 # 10 x 0.25 s: a read each 0.5 s
+            clock.t += 0.25
+            w.step()
+        self.assertEqual(dev.calls.count("siggen"), 6)
+        self.assertEqual(len(self.gens), 6)
+        self.assertIsInstance(self.gens[0], proto.SiggenState)
+        self.assertEqual(w.caps["siggen"], True)
+        self.assertEqual([c for c in dev.calls if isinstance(c, tuple) and c[0] == "set_siggen"], [])
+
+    def test_other_modes_do_not_read_the_generator(self):
+        for mode in (0, 1, 3):
+            with self.subTest(mode=mode):
+                dev = SiggenDevice(mode=mode)
+                w = self.make(Opener(dev))
+                for _ in range(5):
+                    w.step()
+                self.assertEqual(dev.calls.count("siggen"), 0)
+
+    def test_siggen_set_calls_the_library_then_reads_back(self):
+        self.assertEqual(worker_mod.SETTERS["siggen"], ("set_siggen", "siggen"))
+        dev = SiggenDevice(mode=2)
+        w = self.make(Opener(dev), status_s=10.0)
+        w.step()
+        n = dev.calls.count("scope_state")
+        w.set("siggen", None, 60000, None, None, None)
+        w.step()
+        i = dev.calls.index(("set_siggen", None, 60000, None, None, None))
+        self.assertEqual(dev.calls[i + 1], "siggen")        # read-back kind "siggen"
+        self.assertEqual(dev.calls.count("scope_state"), n)
+        self.assertEqual(self.gens[-1].freq_mhz, 50_000_000)    # the clamped value in force
+        self.assertEqual(self.ev["job"][-1], ("set", True, "siggen None 60000 None None None"))
+
+    def test_a_refusal_is_a_failed_job_with_the_hint(self):
+        from openscope_gui import labels
+        dev = SiggenDevice(mode=0)
+        w = self.make(Opener(dev))
+        w.step()
+        dev.set_error = Nak(proto.CMD_SET_SIGGEN, nak_code("UNSUPPORTED_IN_MODE"))
+        done = []
+        w.set_done.connect(lambda what, ok: done.append((what, ok)))
+        w.set("siggen", None, None, None, None, True)
+        w.step()
+        job, ok, msg = self.ev["job"][-1]
+        self.assertEqual((job, ok, done), ("set", False, [("siggen", False)]))
+        self.assertIn("siggen refused: UNSUPPORTED_IN_MODE", msg)
+        self.assertEqual(labels.job_words(job, ok, msg),
+                         "Signal generator not changed: the unit is not in signal generator mode")
+        self.assertEqual(self.states(), ["connected"])
+
+    def test_firmware_without_get_siggen_is_noted_once_and_not_asked_again(self):
+        for code in (0x01, 0x09):                           # UNKNOWN_CMD, UNSUPPORTED
+            with self.subTest(code=code):
+                dev = SiggenDevice(mode=2, gens=[Nak(proto.CMD_GET_SIGGEN, code)])
+                w = self.make(Opener(dev))
+                for _ in range(10):
+                    w.step()
+                self.assertEqual(dev.calls.count("siggen"), 1)
+                self.assertEqual(w.caps["siggen"], False)
+                self.assertEqual(self.gens, [None])
+                self.assertEqual(len([n for n in self.ev["note"] if "no generator control" in n]), 1)
+                self.assertEqual(self.states(), ["connected"])
+
+    def test_a_library_without_siggen_counts_as_absent(self):
+        dev = FakeDevice(mode=2)
+        w = self.make(Opener(dev))
+        for _ in range(5):
+            w.step()
+        self.assertEqual((w.caps["siggen"], self.gens), (False, [None]))
+
+    def test_other_get_siggen_naks_stay_naks(self):
+        dev = SiggenDevice(mode=2, gens=[Nak(proto.CMD_GET_SIGGEN, 0x07), gen_state()])
+        w = self.make(Opener(dev))
+        w.step()
+        w.step()
+        self.assertEqual(w.caps["siggen"], True)
+        self.assertIsInstance(self.gens[-1], proto.SiggenState)
+
+    def test_a_reconnect_sends_no_generator_set(self):
+        dev1 = SiggenDevice(mode=2, gens=[gen_state(on=True)])
+        dev2 = SiggenDevice(mode=2, gens=[gen_state(on=False)])     # the host lease turned it off
+        w = self.make(Opener(dev1))
+        w.step()
+        dev1.statuses = [DeviceError("port lost")]
+        w.step()
+        w._opener = Opener(dev2)
+        for _ in range(5):
+            w.step()
+        self.assertEqual(self.states(), ["connected", "disconnected", "connected"])
+        for dev in (dev1, dev2):
+            self.assertEqual([c for c in dev.calls if isinstance(c, tuple) and c[0] == "set_siggen"], [])
+        self.assertEqual(self.gens[-1].output_on, False)
+        self.assertEqual(w.caps["siggen"], True)
+
+
 if __name__ == "__main__":
     unittest.main()

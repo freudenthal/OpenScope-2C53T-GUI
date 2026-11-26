@@ -430,9 +430,10 @@ def info_lines(version: str, port: str, st: proto.Status, state: Optional[proto.
 REQUIRED_API_LEVEL = 1
 # Stage-275: the newest API level this GUI knows. Level 2 (stage-272) adds
 # SET_METER_MODE and description section 5; on level 1 the Multimeter tab
-# shows readings but cannot select a function. Only firmware above this level
-# gets the "this program is older" note.
-NEWEST_API_LEVEL = 2
+# shows readings but cannot select a function. Stage-285: level 3 (stage-282)
+# adds GET_SIGGEN, SET_SIGGEN and section 6 (the Signal generator tab). Only
+# firmware above this level gets the "this program is older" note.
+NEWEST_API_LEVEL = 3
 
 UPDATE_NEEDED = "Firmware update needed"
 UPDATE_RECOMMENDED = "Firmware update recommended"
@@ -559,7 +560,8 @@ def note_words(text: str) -> str:
 
 
 SET_WORDS = {"mode": "Unit mode", "timebase": "Timebase", "vdiv": "Volts/div", "trigger": "Trigger",
-             "run": "Run/stop", "probe": "Probe", "meter_function": "Meter function"}
+             "run": "Run/stop", "probe": "Probe", "meter_function": "Meter function",
+             "siggen": "Signal generator"}
 
 
 def job_words(job: str, ok: bool, msg: str) -> str:
@@ -572,6 +574,8 @@ def job_words(job: str, ok: bool, msg: str) -> str:
         if "UNSUPPORTED_IN_MODE" in msg:
             if what == "meter_function":
                 return f"{name} not changed: {METER_MODE_NEEDED}"
+            if what == "siggen":
+                return f"{name} not changed: {SIGGEN_MODE_NEEDED}"
             return f"{name} not changed: {SCOPE_MODE_NEEDED}"
         if what == "meter_function" and "BAD_ARG" in msg:
             return f"{name} not changed: {METER_NOT_USABLE}"
@@ -637,6 +641,80 @@ def fmt_meter(value: Optional[float], decimals: int, unit: str = "", signed: boo
         return "—"
     text = f"{value:+.{decimals}f}" if signed else f"{value:.{decimals}f}"
     return f"{text} {unit_symbol(unit)}".strip()
+
+
+# ── signal generator (stage-285) ───────────────────────────────────────
+# Waveform names come from the firmware (description section 6, stage-282).
+SIGGEN_MODE_NEEDED = "the unit is not in signal generator mode"
+SIGGEN_ABSENT = ("This firmware has no signal generator control. Update the firmware to use "
+                 "this tab.")
+SIGGEN_NO_OUTPUT_PATH = ("This firmware does not drive the output jack: the settings change, "
+                         "the jack stays off.")
+SIGGEN_WAITING = "Waiting for the unit in signal generator mode"
+SIGGEN_OUTPUT_ON = "Output ON"
+SIGGEN_OUTPUT_OFF = "Output off"
+SIGGEN_TURNING_ON = "Turning on…"
+SIGGEN_TURNING_OFF = "Turning off…"
+SIGGEN_ON_TIP = "The jack has a signal. Click to turn the output off."
+SIGGEN_OFF_TIP = "The jack has no signal. Click to turn the output on."
+SIGGEN_OWNER_UNIT = "Turned on at the unit."
+SIGGEN_OWNER_HOST = ("Turned on from this program. The output goes off about 3 s after this "
+                     "program stops talking to the unit.")
+SIGGEN_NO_SIGNAL = "The output is on, but the jack has no signal (frequency 0)."
+SIGGEN_NO_DUTY = "The duty cycle changes Square and Sawtooth only"
+SIGGEN_REFUSED = "The unit did not change the generator"
+SIGGEN_PREVIEW_OFF = "Output off: the jack has no signal. The plot shows the settings."
+SIGGEN_FIELD_WORDS = {"waveform": "Waveform", "freq": "Frequency", "amp": "Amplitude",
+                      "duty": "Duty cycle"}
+
+
+def fmt_freq(hz: Optional[float]) -> str:
+    """A frequency in Hz or kHz, at most 5 significant digits: 1 kHz, 49.02 kHz, 440 Hz."""
+    if hz is None:
+        return "—"
+    if hz >= 1000:
+        return f"{hz / 1000:.5g} kHz"
+    return f"{hz:.5g} Hz"
+
+
+def fmt_amp(v: Optional[float]) -> str:
+    return "—" if v is None else f"{v:.1f} V"
+
+
+def siggen_value_words(field: str, value) -> str:
+    if field == "freq":
+        return fmt_freq(value)
+    if field == "amp":
+        return fmt_amp(value)
+    if field == "duty":
+        return f"{value} %"
+    return str(value)
+
+
+def clamp_line(field: str, asked, got, at_limit: bool) -> str:
+    """The line under the fields when the unit put another value in force
+    than the one sent: "Frequency limited to 50 kHz (asked: 60 kHz)"."""
+    name = SIGGEN_FIELD_WORDS.get(field, field)
+    how = "limited to" if at_limit else "set to"
+    return (f"{name} {how} {siggen_value_words(field, got)} "
+            f"(asked: {siggen_value_words(field, asked)})")
+
+
+def actual_freq_line(set_hz: float, actual_hz: float) -> str:
+    """The frequency the timer makes, when it differs from the one set."""
+    return f"The unit makes {fmt_freq(actual_hz)}: the nearest frequency to {fmt_freq(set_hz)} that its timer can make."
+
+
+def waveform_tooltip(w) -> str:
+    return f"Waveform number {w.id} on the unit" + ("; the duty cycle changes it" if w.has_duty else "")
+
+
+def siggen_summary(name: Optional[str], s) -> str:
+    """The large line in the Signal generator tab."""
+    if s is None:
+        return "—"
+    return SEP.join([name or "Unknown waveform", fmt_freq(s.freq_hz),
+                     f"{fmt_amp(s.amplitude_v)} peak to peak"])
 
 
 def mode_label_items(modes: Sequence[int] = (0, 1, 2)) -> List[str]:

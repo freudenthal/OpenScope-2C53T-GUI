@@ -61,6 +61,15 @@ scope flag. The `event` signal carries a typed `Event` (nak, meter_blank,
 meter_ok, job, protocol, timeout) next to the text signals. A blank meter
 (NAK NOT_READY) is one `meter_blank` event and one note per blank period, then
 one `meter_ok`; it never drops the link (review Q-7).
+
+Stage-285: in generator mode the worker reads GET_SIGGEN each `status_s` and
+emits the `siggen` signal (proto.SiggenState). `set("siggen", waveform,
+freq_hz, amp_v, duty_pct, output_on)` calls Device.set_siggen (None keeps the
+unit's value: the library reads GET_SIGGEN first), then reads GET_SIGGEN back.
+Firmware without GET_SIGGEN (NAK UNKNOWN_CMD or UNSUPPORTED), or a library
+without Device.siggen, sets caps["siggen"] False, gives one note, and emits
+`siggen(None)` once; it is not asked again until the next connect. The
+worker never sends a generator set by itself (no restore after a connect).
 """
 from __future__ import annotations
 
@@ -82,7 +91,7 @@ from .labels import Compat
 MODE_SCOPE, MODE_METER, MODE_SIGGEN = 0, 1, 2
 
 # Stage-260: one table entry per unit mode -> the Worker method that polls it.
-# The generator entry sends nothing until stage-285 adds GET_SIGGEN.
+# Stage-285: the generator entry reads GET_SIGGEN each status_s.
 POLLERS = {MODE_SCOPE: "_poll_scope", MODE_METER: "_poll_meter", MODE_SIGGEN: "_poll_siggen"}
 # Read-back kind -> the Worker method that reads the state in force after a set.
 READBACKS = {"scope": "_poll_state", "meter": "_read_meter", "siggen": "_read_siggen", "none": None}
@@ -95,8 +104,13 @@ SETTERS = {"mode": ("set_mode", "scope"), "timebase": ("set_timebase", "scope"),
            "run": ("run_stop", "scope"), "probe": ("set_probe", "scope"),
            # stage-275: SET_METER_MODE (stage-272); ACK = queued, the reading's
            # submode shows the function in force
-           "meter_function": ("set_meter_function", "meter")}
+           "meter_function": ("set_meter_function", "meter"),
+           # stage-285: SET_SIGGEN (stage-282); the reply is the state in force,
+           # read again with GET_SIGGEN
+           "siggen": ("set_siggen", "siggen")}
 NOT_READY = 0x07
+# NAKs of GET_SIGGEN that mean "this firmware has no generator control"
+SIGGEN_ABSENT_NAKS = (0x01, 0x09)       # UNKNOWN_CMD, UNSUPPORTED
 METER_BLANK_NOTE = "meter blank: NOT_READY"
 # I-40: never sent to the unit, whatever the user types in the debug console.
 FORBIDDEN_SHELL = ("cal restore", "mem write")
@@ -194,6 +208,7 @@ class Worker(QtCore.QThread):
     backup_progress = QtCore.Signal(str, int, int)   # part ("cal"), done, total
     backup_result = QtCore.Signal(object)   # dict: folder, uid, crc32s, verified, problems; or error
     event = QtCore.Signal(object)           # Event (stage-260): typed nak/meter/job/protocol/timeout
+    siggen = QtCore.Signal(object)          # proto.SiggenState (stage-285); None = no generator control
 
     MAX_TIMEOUTS = 3        # consecutive request timeouts before the link counts as lost
 
@@ -219,6 +234,7 @@ class Worker(QtCore.QThread):
         self._last_status = -1e9
         self._last_key: Optional[Tuple[int, int]] = None    # (frame_id, mask used): worker thread only
         self._last_uc: Optional[int] = None
+        self._last_siggen = -1e9            # clock of the last GET_SIGGEN (stage-285)
         self._timeouts = 0
         self.caps = {k: None for k in CAPS}     # per read-back kind; None = not asked on this connection
         self._meter_blank = False           # in a blank meter period (NOT_READY), worker thread only
@@ -250,8 +266,8 @@ class Worker(QtCore.QThread):
         self._jobs.put(("screenshot", (path, hold)))
 
     def set(self, what: str, *args) -> None:
-        """Queue one set: mode, timebase, vdiv, trigger, run, probe (stage-085)
-        or meter_function (stage-275)."""
+        """Queue one set: mode, timebase, vdiv, trigger, run, probe (stage-085),
+        meter_function (stage-275) or siggen (stage-285)."""
         if what not in SETTERS:
             raise ValueError(f"unknown setting {what!r}; one of {', '.join(SETTERS)}")
         self._jobs.put(("set", (what, args)))
@@ -347,6 +363,7 @@ class Worker(QtCore.QThread):
             self._probed = False
             self.stats["connects"] += 1
             self._last_status, self._last_key, self._last_uc, self._timeouts = -1e9, None, None, 0
+            self._last_siggen = -1e9
             self.caps = {k: None for k in CAPS}
             self._meter_blank = False
             self._need_desc = True
@@ -510,12 +527,34 @@ class Worker(QtCore.QThread):
             self.meter.emit(MeterSample(time.time(), m))
 
     def _poll_siggen(self) -> None:
-        """Generator mode: no request until stage-285 (GET_SIGGEN); STATUS and
-        SCOPE_STATE still come every status_s."""
-        self._pause(self.idle_s)
+        """Generator mode: one GET_SIGGEN each status_s (the GUI's STATUS
+        polls already hold the host lease of a host-owned output)."""
+        if self.caps["siggen"] is not False and self._clock() - self._last_siggen >= self.status_s:
+            self._read_siggen()
+        else:
+            self._pause(self.idle_s)
 
     def _read_siggen(self) -> None:
-        """Read-back of a generator set: none until stage-285."""
+        """GET_SIGGEN -> the `siggen` signal. Firmware without it: the flag
+        goes False, one note, `siggen(None)` once."""
+        if self.caps["siggen"] is False:
+            return
+        self._last_siggen = self._clock()
+        fn = getattr(self.dev, "siggen", None)
+        try:
+            if fn is None:
+                raise Nak(getattr(proto, "CMD_GET_SIGGEN", 0x2C), 0x09)
+            s = fn()
+        except Nak as e:
+            if e.code in SIGGEN_ABSENT_NAKS and self.caps["siggen"] is None:
+                self.caps["siggen"] = False
+                self.note.emit(f"no generator control on this firmware "
+                               f"(GET_SIGGEN: {proto.ERRORS.get(e.code, hex(e.code))})")
+                self.siggen.emit(None)
+                return
+            raise
+        self.caps["siggen"] = True
+        self.siggen.emit(s)
 
     def _run_jobs(self) -> None:
         while True:

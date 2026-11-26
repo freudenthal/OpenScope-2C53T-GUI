@@ -23,6 +23,12 @@ min/max/average). Each reading goes to the meter view first, then to the
 panel; the panel's function list follows the reading's function and sends
 nothing.
 
+Stage-285: `self.panels[2]` is the SiggenPanel and the Signal generator tab
+is its SiggenView. The worker's `siggen` signal goes to the panel (it feeds the
+view); None means firmware without generator control. When the unit leaves
+generator mode the panel forgets the last state (the output goes off) and
+waits for the next one. The window never sends a generator set by itself.
+
 Stage-260: `self.panels` holds one panels.Panel per tab (mode id -> panel);
 `self.panel` is the scope panel. A disconnect clears every panel and the
 meter. The worker's typed events (worker.Event) come to `_worker_event`: a
@@ -41,8 +47,9 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from openscope import proto
 from . import dialogs, labels, update_wizard
 from .meter_panel import MeterPanel
-from .panels import Panel, PlaceholderPanel
+from .panels import Panel
 from .scope_panel import ScopePanel, continuous
+from .siggen_panel import SiggenPanel, SiggenView
 from .views import MeterView, Rate, ScopeView
 from .worker import Event, ScopeFrame, Worker, port_busy
 
@@ -57,19 +64,8 @@ SINGLE_TIP = "Capture one triggered record, then hold it"
 MODE_TIMEOUT_MS = 8000                            # longest SET_MODE (5 s) + margin
 SETTINGS_BANNER = "The unit shows its settings menu"
 PORT_BUSY_TEXT = "Port in use by another program"   # status bar, stage-180 (Q-10)
-PLACEHOLDER = {2: "Signal generator controls come in stage 285."}
 VIEW_DEFAULTS = {"view/control_panel": True, "view/unit_keys": False,
                  "view/uncalibrated": False, "view/advanced": False}
-
-
-def _placeholder(text: str) -> QtWidgets.QWidget:
-    w = QtWidgets.QWidget()
-    lay = QtWidgets.QVBoxLayout(w)
-    lbl = QtWidgets.QLabel(text)
-    lbl.setWordWrap(True)
-    lay.addWidget(lbl)
-    lay.addStretch(1)
-    return w
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -95,7 +91,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # central: settings banner over the mode tabs
         self.scope = ScopeView()
         self.meter = MeterView()
-        self.gen_view = _placeholder("The unit is in signal generator mode. " + PLACEHOLDER[2])
+        self.gen_view = SiggenView()
         self.tabs = QtWidgets.QTabWidget()
         for w, name in ((self.scope, "Oscilloscope"), (self.meter, "Multimeter"),
                         (self.gen_view, "Signal generator")):
@@ -135,8 +131,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.panel.level_50.connect(self._level_50)
         self.scope.level_dragged.connect(self.panel.set_level_counts)
         self.meter_panel = MeterPanel(worker, self.meter)
-        self.panels: Dict[int, Panel] = {0: self.panel, 1: self.meter_panel,
-                                         2: PlaceholderPanel(2, PLACEHOLDER[2])}
+        self.siggen_panel = SiggenPanel(worker, self.gen_view)
+        self.panels: Dict[int, Panel] = {0: self.panel, 1: self.meter_panel, 2: self.siggen_panel}
         self.stack = QtWidgets.QStackedWidget()
         for mode in TAB_MODES:                  # stack index == tab index == mode id
             self.stack.addWidget(self.panels[mode])
@@ -194,6 +190,7 @@ class MainWindow(QtWidgets.QMainWindow):
         worker.info.connect(self._info)
         worker.compat.connect(self._compat)
         worker.event.connect(self._worker_event)
+        worker.siggen.connect(self._siggen)
         self.meter.log_btn.toggled.connect(self._meter_log_toggled)
         self.timer = QtCore.QTimer(self)
         self.timer.setTimerType(QtCore.Qt.PreciseTimer)
@@ -348,6 +345,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _follow_mode(self, mode: int) -> None:
         """The unit's mode: select its tab, sending nothing."""
+        if self._unit_mode == 2 and mode != 2:
+            self.siggen_panel.stale()           # the output goes off when the unit leaves the mode
         self._unit_mode = mode
         self.banner.setVisible(mode == 3)
         # stage-230 (U-4): the firmware refuses scope settings outside scope
@@ -364,6 +363,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _set_done(self, what: str, ok: bool) -> None:
         self.meter_panel.set_done(what, ok)
+        self.siggen_panel.set_done(what, ok)
         if what != "mode" or self._pending_mode is None:
             return
         self._pending_mode = None
@@ -443,6 +443,14 @@ class MainWindow(QtWidgets.QMainWindow):
         """One new reading: the view (value, chart, log), then the panel."""
         self.meter.add(s)
         self.panels[1].set_state(s)
+
+    def _siggen(self, s) -> None:
+        """The generator state (stage-285), or None: no generator control."""
+        if s is None:
+            self.siggen_panel.set_absent()
+            self._event("siggen absent")
+        else:
+            self.siggen_panel.set_state(s)
 
     def _frame(self, f: ScopeFrame) -> None:
         self.scope.set_frame(f)
