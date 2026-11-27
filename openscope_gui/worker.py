@@ -70,6 +70,13 @@ Firmware without GET_SIGGEN (NAK UNKNOWN_CMD or UNSUPPORTED), or a library
 without Device.siggen, sets caps["siggen"] False, gives one note, and emits
 `siggen(None)` once; it is not asked again until the next connect. The
 worker never sends a generator set by itself (no restore after a connect).
+
+Stage-315: in scope mode the worker asks for a waveform newer than the
+frame_id it holds for that channel mask (library 0.7.0, `newer_than`); the
+unit answers NAK NO_NEW_DATA with no transfer while the record is the same.
+That NAK is not an error: no note, not in `stats["naks"]`, a pause of
+`idle_s`. `stats` counts `waves` (transfers), `dups` (a transfer of a record
+already held: firmware before stage-315) and `no_new`.
 """
 from __future__ import annotations
 
@@ -109,6 +116,7 @@ SETTERS = {"mode": ("set_mode", "scope"), "timebase": ("set_timebase", "scope"),
            # read again with GET_SIGGEN
            "siggen": ("set_siggen", "siggen")}
 NOT_READY = 0x07
+NO_NEW_DATA = 0x0E      # stage-315: GET_WAVEFORM newer_than = the record in force (not an error)
 # NAKs of GET_SIGGEN that mean "this firmware has no generator control"
 SIGGEN_ABSENT_NAKS = (0x01, 0x09)       # UNKNOWN_CMD, UNSUPPORTED
 METER_BLANK_NOTE = "meter blank: NOT_READY"
@@ -241,7 +249,10 @@ class Worker(QtCore.QThread):
         self._need_desc = False
         self.port: Optional[str] = None     # None = automatic (VID:PID); read by the opener
         self.online = True                  # False = stay disconnected (Device > Disconnect)
-        self.stats = {"frames": 0, "meter": 0, "naks": 0, "connects": 0, "losses": 0}
+        # waves: waveform transfers; dups: of those, a record already held; no_new: NAK
+        # NO_NEW_DATA (stage-315, not counted in naks)
+        self.stats = {"frames": 0, "meter": 0, "naks": 0, "connects": 0, "losses": 0,
+                      "waves": 0, "dups": 0, "no_new": 0}
         self.drive_s = drive_s
         self._drive_probe = drive_probe if drive_probe is not None else default_drive_probe
         self._firmware_probe = firmware_probe if firmware_probe is not None else default_firmware_probe
@@ -443,14 +454,32 @@ class Worker(QtCore.QThread):
             self._emit_compat(Compat("shell_only") if kind == "shell_only" else Compat("none"))
 
     def _poll_scope(self) -> None:
+        """Stage-315: ask only for a record newer than the one held for this mask
+        (a new mask asks for any record, so a held record repaints). NAK
+        NO_NEW_DATA is not an error: no note, no NAK count, a pause of idle_s.
+        Firmware before stage-315 sends the record again (the library falls
+        back); the key compare still drops it."""
         mask = self.mask                    # read once: the GUI thread may change it
-        waves = self.dev.waveform(mask)
+        last = self._last_key
+        try:
+            if last is not None and last[1] == mask:
+                waves = self.dev.waveform(mask, newer_than=last[0])
+            else:
+                waves = self.dev.waveform(mask)
+        except Nak as e:
+            if e.code != NO_NEW_DATA:
+                raise
+            self.stats["no_new"] += 1
+            self._pause(self.idle_s)
+            return
+        self.stats["waves"] += 1
         key = (waves[0].frame_id, mask)
-        if key != self._last_key:
+        if key != last:
             self._last_key = key
             self.stats["frames"] += 1
             self.frame.emit(ScopeFrame.from_waves(waves, time.time()))
         else:
+            self.stats["dups"] += 1         # a transfer spent on a record already held
             self._pause(self.idle_s)
 
     def _get_description(self) -> None:

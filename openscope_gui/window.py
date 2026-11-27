@@ -210,7 +210,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._stats.writerow(["t_unix", "state", "mode", "channels", "link_fps",
                                       "draws_per_s", "timer_hz", "frames", "meter", "naks",
                                       "connects", "losses", "frame_id",
-                                      "ch1_fft_hz", "ch1_period_hz", "ch2_fft_hz", "ch2_period_hz"])
+                                      "ch1_fft_hz", "ch1_period_hz", "ch2_fft_hz", "ch2_period_hz",
+                                      "waves", "dups", "no_new"])
         QtGui.QShortcut(QtGui.QKeySequence("Ctrl+G"), self, activated=self._grab)
         self.restore_settings()
 
@@ -547,7 +548,8 @@ class MainWindow(QtWidgets.QMainWindow):
                                   f"{self.ticks.value():.1f}", s["frames"], s["meter"], s["naks"],
                                   s["connects"], s["losses"], fid]
                                  + [("" if v is None else f"{v:.3f}")
-                                    for ch in (0, 1) for v in self.scope.peaks.get(ch, (None, None))])
+                                    for ch in (0, 1) for v in self.scope.peaks.get(ch, (None, None))]
+                                 + [s.get("waves", ""), s.get("dups", ""), s.get("no_new", "")])
             self._stats_f.flush()
 
     # ── user actions ───────────────────────────────────────────────

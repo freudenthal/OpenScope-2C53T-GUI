@@ -97,8 +97,13 @@ class TestWords(unittest.TestCase):
         self.assertEqual(labels.clamp_line("duty", 40, 45, False), "Duty cycle set to 45 % (asked: 40 %)")
 
     def test_api_level_3_is_known(self):
-        self.assertEqual(labels.NEWEST_API_LEVEL, 3)
+        self.assertGreaterEqual(labels.NEWEST_API_LEVEL, 3)
         self.assertIsNone(labels.compat_text(labels.Compat("binary", 3, "OpenScope Nov 26 2026 12:31:27")))
+
+    def test_api_level_4_is_known(self):
+        """Stage-315: level 4 (GET_WAVEFORM newer_than) gets no 'this program is older' note."""
+        self.assertEqual(labels.NEWEST_API_LEVEL, 4)
+        self.assertIsNone(labels.compat_text(labels.Compat("binary", 4, "OpenScope Nov 27 2026 12:00:00")))
 
     def test_refusal_in_words(self):
         self.assertEqual(labels.job_words("set", False, "siggen refused: UNSUPPORTED_IN_MODE: hint"),

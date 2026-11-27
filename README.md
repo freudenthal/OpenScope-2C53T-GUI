@@ -69,7 +69,7 @@ options: `--stats CSV` (rates once a second), `--events TXT`, `--meter-log CSV`,
 timer draws.
 
 ## Back up and update
-The library (`openscope` 0.6.0 or later) does the work; the window only guides it.
+The library (`openscope` 0.7.0 or later) does the work; the window only guides it.
 
 * **Device ▸ Back up calibration…** reads the unit's calibration page and saves it in a folder
   per unit (`%LOCALAPPDATA%\OpenScope\backups\<unit ID>\<time>`). The dialog shows the

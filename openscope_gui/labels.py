@@ -431,9 +431,10 @@ REQUIRED_API_LEVEL = 1
 # Stage-275: the newest API level this GUI knows. Level 2 (stage-272) adds
 # SET_METER_MODE and description section 5; on level 1 the Multimeter tab
 # shows readings but cannot select a function. Stage-285: level 3 (stage-282)
-# adds GET_SIGGEN, SET_SIGGEN and section 6 (the Signal generator tab). Only
-# firmware above this level gets the "this program is older" note.
-NEWEST_API_LEVEL = 3
+# adds GET_SIGGEN, SET_SIGGEN and section 6 (the Signal generator tab). Stage-315:
+# level 4 adds GET_WAVEFORM newer_than (the scope poll; lower levels fall back).
+# Only firmware above this level gets the "this program is older" note.
+NEWEST_API_LEVEL = 4
 
 UPDATE_NEEDED = "Firmware update needed"
 UPDATE_RECOMMENDED = "Firmware update recommended"

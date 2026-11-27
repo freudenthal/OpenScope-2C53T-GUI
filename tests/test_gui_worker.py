@@ -58,6 +58,7 @@ class FakeDevice:
         self.waves = waves if waves is not None else [[wave(1)]]
         self.meters = meters or [reading(1)]
         self.calls = []
+        self.newer = []                     # newer_than of each waveform request (stage-315)
         self.closed = False
         self.screen = Screen(0, 0, 4, 2, bytes([0x01, 0x23, 0x45, 0x67]))
         self.state = scope_state()
@@ -75,9 +76,14 @@ class FakeDevice:
         self.calls.append("status")
         return self._next(self.statuses)
 
-    def waveform(self, mask=1):
+    old_firmware = False        # stage-315: True = a unit before stage-315 (newer_than not used)
+
+    def waveform(self, mask=1, newer_than=None):
         self.calls.append(("waveform", mask))
+        self.newer.append(newer_than)
         out = self._next(self.waves)
+        if newer_than is not None and not self.old_firmware and out and out[0].frame_id == newer_than:
+            raise Nak(proto.CMD_GET_WAVEFORM, 0x0E)        # NO_NEW_DATA: the record in force
         return [w for w in out if mask & (1 << w.channel)]
 
     def meter(self):
@@ -204,6 +210,56 @@ class TestWorker(unittest.TestCase):
         self.assertEqual([f.frame_id for f in self.ev["frame"]], [9])
         self.assertEqual(self.states(), ["connected"])
         self.assertFalse(dev.closed)
+
+    def test_stage315_no_new_data_is_a_quiet_idle(self):
+        """The worker asks for a record newer than the one it holds; NO_NEW_DATA is
+        no note, no NAK event, not in stats["naks"], and a pause of idle_s."""
+        dev = FakeDevice(waves=[[wave(4)], [wave(4)], [wave(4)], [wave(6)]])
+        w = self.make(Opener(dev))
+        events, pauses = [], []
+        w.event.connect(events.append)
+        for _ in range(4):
+            w.step()
+            if _ == 0:
+                w.idle_s, w.nak_s = 0.011, 0.5
+                w._pause = pauses.append
+        self.assertEqual(dev.newer, [None, 4, 4, 4])
+        self.assertEqual([f.frame_id for f in self.ev["frame"]], [4, 6])
+        self.assertEqual(self.ev["note"], [])
+        self.assertEqual([e for e in events if e.kind == "nak"], [])
+        self.assertEqual(pauses, [0.011, 0.011], "idle_s after NO_NEW_DATA, never nak_s")
+        self.assertEqual((w.stats["naks"], w.stats["no_new"], w.stats["waves"], w.stats["dups"]),
+                         (0, 2, 2, 0))
+        self.assertEqual(self.states(), ["connected"])
+
+    def test_stage315_a_new_mask_asks_for_any_record(self):
+        dev = FakeDevice(waves=[[wave(5, 0), wave(5, 1)]])
+        w = self.make(Opener(dev))
+        w.step()                                    # CH1, frame 5
+        w.step()                                    # CH1, newer than 5: NO_NEW_DATA
+        w.set_channels(3)
+        w.step()                                    # CH1+CH2: any record (repaint of frame 5)
+        w.step()                                    # CH1+CH2, newer than 5
+        self.assertEqual(dev.newer, [None, 5, None, 5])
+        self.assertEqual([(f.frame_id, f.channels) for f in self.ev["frame"]], [(5, (0,)), (5, (0, 1))])
+
+    def test_stage315_reconnect_forgets_the_held_id(self):
+        dev1 = FakeDevice(waves=[[wave(8)], OSError("port lost")])
+        dev2 = FakeDevice(waves=[[wave(8)]])
+        w = self.make(Opener(dev1, dev2))
+        for _ in range(4):
+            w.step()
+        self.assertEqual(dev2.newer[0], None, "a new connection asks for any record (a reboot restarts ids)")
+        self.assertEqual([f.frame_id for f in self.ev["frame"]], [8, 8])
+
+    def test_stage315_old_firmware_duplicates_are_counted(self):
+        dev = FakeDevice(waves=[[wave(4)], [wave(4)], [wave(6)]])
+        dev.old_firmware = True                     # the library fell back: the record comes again
+        w = self.make(Opener(dev))
+        for _ in range(3):
+            w.step()
+        self.assertEqual([f.frame_id for f in self.ev["frame"]], [4, 6])
+        self.assertEqual((w.stats["waves"], w.stats["dups"], w.stats["no_new"], w.stats["naks"]), (3, 1, 0, 0))
 
     def test_meter_mode_new_readings_only_and_not_ready_tolerated(self):
         nr = Nak(proto.CMD_GET_METER, 0x07)
