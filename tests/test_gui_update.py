@@ -38,6 +38,7 @@ if HAVE_QT:
 
 UID = bytes(range(12))
 IDENT = proto.Identity(UID, 1, "guest-coldtrace", "cb8a172")
+IDENT_USB = proto.Identity(UID, 5, "guest-coldtrace", "cb8a172", proto.ID_FLAG_SAFE_INSTALLER)   # stage-320
 FW = "OpenScope Nov 25 2026 23:12:35 cb8a172"
 
 
@@ -384,12 +385,12 @@ class WizardCase(unittest.TestCase):
             self.wiz.deleteLater()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def make(self, compat, flow, **kw):
+    def make(self, compat, flow, ident=IDENT, **kw):
         self.flows = [flow]
         kw.setdefault("run_update", flow)
         kw.setdefault("run_first_install", flow)
         kw.setdefault("check_image", lambda d, m: [])
-        self.wiz = uw.UpdateWizard(self.worker, compat, proto.Description(version=1, identity=IDENT), FW,
+        self.wiz = uw.UpdateWizard(self.worker, compat, proto.Description(version=1, identity=ident), FW,
                                    images=self.images,
                                    backup_root=self.tmp / "b", offline_poll_ms=1, **kw)
         self.wiz.show()
@@ -541,6 +542,164 @@ class TestWizard(WizardCase):
             self.assertFalse(QtGui.QPixmap(str(uw.PICTURES / n)).isNull(), n)
 
 
+class FakeUsbFlow(FakeFlow):
+    """Path D with the real Event shapes: backup, stage (progress, can be
+    cancelled), apply (waits for release_copy), wait, verify, log."""
+
+    def __init__(self, hold_stage=False, fail_after_apply=False):
+        super().__init__()
+        self.hold_stage = hold_stage
+        self.fail_after_apply = fail_after_apply
+        self.in_stage = threading.Event()
+        self.applied = 0
+
+    def __call__(self, data, manifest, name, *, report, cancel, **kw):
+        self.kwargs = kw
+        E = up.Event
+        report(E("step", "check", "checking the image"))
+        report(E("info", "check", "update over USB, no key presses: the running image has a safe installer"))
+        report(E("step", "backup", "backing up"))
+        report(E("info", "backup", "backup X verified, unit ID = section 7"))
+        report(E("step", "stage", "sending the image to the unit (it is not installed yet)"))
+        self.in_stage.set()
+        report(E("progress", "stage", "staging slot b", 0, 1000))
+        while self.hold_stage:
+            if cancel():
+                raise Cancelled("cancelled while staging: nothing was installed")
+            time.sleep(0.005)
+        report(E("progress", "stage", "staging slot b", 1000, 1000))
+        report(E("info", "stage", "staged 1,000 B into slot b"))
+        if cancel():
+            raise Cancelled("cancelled by the user before the copy; nothing was written")
+        report(E("step", "apply", "installing (the unit restarts by itself)"))
+        report(E("wait", "apply", up.CDC_TEXT))
+        self.applied += 1
+        self.in_copy.set()
+        self.release_copy.wait(10)
+        if self.fail_after_apply:
+            raise up.UpdateError("no OpenScope port within 60 s of fwapply", "wait", copied=True)
+        report(E("step", "wait", "waiting for the unit to install and restart"))
+        report(E("step", "verify", "checking"))
+        report(E("step", "log", "writing the update log"))
+        report(E("done", "log", "update complete"))
+        return up.UpdateResult(ok=True, path="D", slot="b",
+                               compare_lines=["cal block 0x025-0x12E identical"], seconds=110.0)
+
+
+class TestWizardUsb(WizardCase):
+    """Stage-320: the update over USB (path D)."""
+
+    def test_offered_when_the_firmware_has_the_flag(self):
+        w = self.make(Compat("binary", 5, FW), FakeUsbFlow(), ident=IDENT_USB)
+        page = w.pages[uw.CHECK]
+        self.assertTrue(page.usb.isVisibleTo(w))
+        self.assertTrue(page.usb.isChecked())
+        self.assertEqual(page.usb.text(), "Update over USB (no buttons)")
+        self.assertEqual(w.path, "D")
+        self.assertEqual(page.method.text(), labels.WIZ["method_usb"])
+        self.assertTrue(page.isComplete())
+
+    def test_not_offered_without_the_flag(self):
+        for ident in (IDENT, proto.Identity(UID, 5, "guest-coldtrace", "cb8a172", 0)):
+            with self.subTest(flags=ident.flags):
+                if self.wiz is not None:
+                    self.wiz.hide()
+                w = self.make(Compat("binary", ident.api_level, FW), FakeUsbFlow(), ident=ident)
+                self.assertFalse(w.pages[uw.CHECK].usb.isVisibleTo(w))
+                self.assertEqual(w.path, "A")
+                self.assertEqual(w.pages[uw.CHECK].method.text(), labels.WIZ["method_iap_only"])
+        self.assertFalse(uw.offers_usb(Compat("shell_only"), proto.Description(version=1, identity=IDENT_USB)))
+        self.assertFalse(uw.offers_usb(Compat("binary", 5, FW), None))
+
+    def test_usb_flow_skips_upgrade_mode_and_locks_at_apply(self):
+        flow = FakeUsbFlow()
+        w = self.make(Compat("binary", 5, FW), flow, ident=IDENT_USB)
+        w.next()
+        self.until(lambda: w.gate_step == "stage")
+        self.assertEqual(w.pages[uw.BACKUP].result.text().splitlines()[0], labels.WIZ["backup_verified_usb"])
+        self.assertFalse(flow.in_stage.is_set())    # staging waits for Next
+        w.next()
+        self.assertEqual(w.currentId(), uw.COPY)    # no upgrade-mode page
+        self.assertEqual(w.pages[uw.COPY].title(), labels.WIZ["usb_title"])
+        self.assertEqual(w.pages[uw.COPY].warn.text(), labels.WIZ["usb_warn"])
+        self.until(lambda: flow.in_copy.is_set() and w.locked)     # fwapply sent: no cancel, no close
+        self.assertFalse(w.button(QtWidgets.QWizard.CancelButton).isVisible())
+        self.assertEqual(w.pages[uw.COPY].bar.value(), 1000)
+        w.reject()
+        self.assertTrue(w.isVisible())
+        flow.release_copy.set()
+        self.until(lambda: w.currentId() == uw.RESULT)
+        head, lines = w.result_text()
+        self.assertEqual(head, labels.WIZ["ok"])
+        self.assertTrue(any("W25Q slot B" in x and "completed" in x for x in lines), lines)
+        self.assertNotIn("upgrade mode", [n for n, _ in w.page_times])
+        self.assertEqual(flow.kwargs["path"], up.PATH_CDC)
+        self.assertEqual(flow.applied, 1)
+
+    def test_slot_refusal_note_in_plain_words(self):
+        raw = ("slot b refused, nothing erased: fwload: REFUSED slot b (W25Q 0xE00000): byte at offset "
+               "0x89000 (0xE89000) is not 0xFF and the slot has no FWC1/FWCP manifest; nothing erased")
+        self.assertEqual(uw.usb_note(up.Event("info", "stage", raw)), labels.WIZ["usb_slot_refused"])
+        staged = "staged 569,484 B into slot a (W25Q 0xD00000) in 37.9 s, CRC 3C258527 checked by the unit"
+        self.assertEqual(uw.usb_note(up.Event("info", "stage", staged)), staged)
+        self.assertEqual(uw.usb_note(up.Event("wait", "apply", up.CDC_TEXT)), up.CDC_TEXT)
+        self.assertNotIn("0x", labels.WIZ["usb_slot_refused"])
+
+    def test_unchecked_usb_uses_the_iap_drive(self):
+        flow = FakeFlow()
+        w = self.make(Compat("binary", 5, FW), flow, ident=IDENT_USB)
+        w.pages[uw.CHECK].usb.setChecked(False)
+        self.assertEqual(w.path, "A")
+        self.assertEqual(w.pages[uw.CHECK].method.text(), labels.WIZ["method_iap"])
+        w.next()
+        self.until(lambda: w.gate_step == "enter")
+        w.next()
+        self.assertEqual(w.currentId(), uw.ENTER)
+        self.until(lambda: flow.in_copy.is_set())
+        flow.release_copy.set()
+        self.until(lambda: w.currentId() == uw.RESULT)
+        self.assertEqual(flow.kwargs["path"], up.PATH_IAP)
+
+    def test_cancel_while_staging(self):
+        flow = FakeUsbFlow(hold_stage=True)
+        w = self.make(Compat("binary", 5, FW), flow, ident=IDENT_USB)
+        w.next()
+        self.until(lambda: w.gate_step == "stage")
+        w.next()
+        self.until(lambda: flow.in_stage.is_set() and w.currentId() == uw.COPY)
+        self.assertFalse(w.locked)                  # staging can be cancelled
+        self.assertTrue(w.button(QtWidgets.QWizard.CancelButton).isVisible())
+        w.reject()
+        self.assertFalse(w.isVisible())
+        self.assertEqual(flow.applied, 0)
+        self.assertTrue(self.worker.online)
+
+    def test_failure_after_apply_says_the_install_started(self):
+        flow = FakeUsbFlow(fail_after_apply=True)
+        w = self.make(Compat("binary", 5, FW), flow, ident=IDENT_USB)
+        w.next()
+        self.until(lambda: w.gate_step == "stage")
+        w.next()
+        self.until(lambda: flow.in_copy.is_set())
+        flow.release_copy.set()
+        self.until(lambda: w.currentId() == uw.RESULT)
+        self.assertEqual(w.pages[uw.RESULT].head.text(), labels.WIZ["failed_applied"])
+        self.assertIn("pinhole", labels.WIZ["failed_applied"])
+
+    def test_refused_stage_says_the_firmware_did_not_change(self):
+        def refused(*a, report, cancel, **kw):
+            report(up.Event("step", "check", "checking the image"))
+            report(up.Event("step", "backup", "backing up"))
+            report(up.Event("step", "stage", "sending"))
+            raise up.UpdateError("staging into slot b failed: crc", "stage", copied=False)
+        w = self.make(Compat("binary", 5, FW), FakeUsbFlow(), ident=IDENT_USB, run_update=refused)
+        w.next()
+        self.until(lambda: w.gate_step == "stage")
+        w.next()
+        self.until(lambda: w.currentId() == uw.RESULT)
+        self.assertEqual(w.pages[uw.RESULT].head.text(), labels.WIZ["failed_before_usb"])
+
+
 class TestWorkerQuietDuringUpdate(WizardCase):
     def test_worker_sends_nothing_while_the_runner_works(self):
         dev = DescDevice()
@@ -579,6 +738,51 @@ def _library_tests() -> "Path | None":
 @unittest.skipUnless(HAVE_QT and _library_tests() is not None,
                      "PySide6 missing or the library tests are not next to the library")
 class TestRealFlow(WizardCase):
+    def test_path_d_with_the_library_fake_unit(self):
+        """Stage-320: the real library flow over USB against the library's
+        fake fw_loader (test_update_cdc.py)."""
+        from unittest import mock
+        sys.path.insert(0, str(_library_tests()))
+        import test_update as tu
+        import test_calbackup as tcb
+        import test_update_cdc as tc
+        clock = tcb.FakeClock()
+        for target in ("openscope.device.time", "openscope.fwload.time"):
+            p = mock.patch(target, clock)
+            p.start()
+            self.addCleanup(p.stop)
+        unit = tc.CdcUnit()
+        bench = tc.CdcBench(self.tmp, unit, clock)
+        img = tu.make_image(size=70000)
+        m = tu.manifest_for(img, api_level=5)
+        d = self.tmp / "real"
+        d.mkdir()
+        (d / "guest-coldtrace-abc1234.bin").write_bytes(img)
+        m.save(fw.manifest_path_for(d / "guest-coldtrace-abc1234.bin"))
+        self.images = uw.find_images(d)
+        self.wiz = uw.UpdateWizard(self.worker, Compat("binary", 5, FW),
+                                   proto.Description(version=1, identity=unit.ident), FW,
+                                   images=self.images, hooks=bench.hooks(), backup_root=self.tmp / "b",
+                                   offline_poll_ms=1)
+        w = self.wiz
+        w.show()
+        self.app.processEvents()
+        self.assertEqual(w.path, "D")
+        self.assertTrue(w.currentPage().isComplete(), w.pages[uw.CHECK].image.text())
+        w.next()
+        self.until(lambda: w.gate_step == "stage" or w.failed, 20)
+        self.assertFalse(w.failed, w.err)
+        self.assertEqual(unit.staged, {})           # backup verified, nothing staged yet
+        w.next()
+        self.until(lambda: w.currentId() == uw.RESULT, 30)
+        self.assertIsNone(w.err, w.err)
+        self.assertTrue(w.res.ok, w.res.problems)
+        self.assertEqual((w.res.path, w.res.slot), ("D", "b"))
+        self.assertEqual(unit.staged["b"], img)
+        self.assertEqual(unit.applied, ["b"])
+        self.assertFalse(bench.copied())            # the IAP drive was not used
+        self.assertEqual(w.pages[uw.RESULT].head.text(), labels.WIZ["ok"])
+
     def test_path_a_with_the_library_fake_unit(self):
         from unittest import mock
         sys.path.insert(0, str(_library_tests()))

@@ -69,7 +69,7 @@ options: `--stats CSV` (rates once a second), `--events TXT`, `--meter-log CSV`,
 timer draws.
 
 ## Back up and update
-The library (`openscope` 0.7.0 or later) does the work; the window only guides it.
+The library (`openscope` 0.8.0 or later) does the work; the window only guides it.
 
 * **Device ▸ Back up calibration…** reads the unit's calibration page and saves it in a folder
   per unit (`%LOCALAPPDATA%\OpenScope\backups\<unit ID>\<time>`). The dialog shows the
@@ -91,6 +91,17 @@ The library (`openscope` 0.7.0 or later) does the work; the window only guides i
   5. *Restart*: the wizard waits for the unit's port (up to 60 s) and checks it.
   6. *Result*: the firmware against the manifest, the calibration before and after, and the
      path of the update log.
+
+  **Update over USB (no buttons).** When the firmware on the unit says that it can install an
+  image itself (OpenScope from stage-320 on, API level 5), the *Check* page shows the box
+  "Update over USB (no buttons)", ticked. Then the wizard skips the *Upgrade mode* page: after
+  the backup, the *Install over USB* page sends the image to the unit (about 40 s, with a
+  progress bar; Cancel still works), then the unit installs it and starts again by itself (about
+  15 s; from here no Cancel). Do not unplug the unit and do not press a key. The result also
+  says which storage slot of the unit held the image and that the unit's install record says
+  completed. Untick the box to use upgrade mode instead. If the unit does not start after the
+  install: hold MENU, press the pinhole reset, keep MENU held 3 to 5 s, and run the wizard again
+  with the box unticked.
 
   During the update the window does not use the port (the wizard has its own connection). After
   Finish the window connects again and reads the unit's description again.

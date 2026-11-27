@@ -102,8 +102,13 @@ class TestWords(unittest.TestCase):
 
     def test_api_level_4_is_known(self):
         """Stage-315: level 4 (GET_WAVEFORM newer_than) gets no 'this program is older' note."""
-        self.assertEqual(labels.NEWEST_API_LEVEL, 4)
+        self.assertGreaterEqual(labels.NEWEST_API_LEVEL, 4)
         self.assertIsNone(labels.compat_text(labels.Compat("binary", 4, "OpenScope Nov 27 2026 12:00:00")))
+
+    def test_api_level_5_is_known(self):
+        """Stage-320: level 5 (section 7 flags, the update over USB) gets no note."""
+        self.assertEqual(labels.NEWEST_API_LEVEL, 5)
+        self.assertIsNone(labels.compat_text(labels.Compat("binary", 5, "OpenScope Nov 27 2026 12:00:00")))
 
     def test_refusal_in_words(self):
         self.assertEqual(labels.job_words("set", False, "siggen refused: UNSUPPORTED_IN_MODE: hint"),

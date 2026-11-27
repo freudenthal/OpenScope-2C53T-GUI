@@ -433,8 +433,10 @@ REQUIRED_API_LEVEL = 1
 # shows readings but cannot select a function. Stage-285: level 3 (stage-282)
 # adds GET_SIGGEN, SET_SIGGEN and section 6 (the Signal generator tab). Stage-315:
 # level 4 adds GET_WAVEFORM newer_than (the scope poll; lower levels fall back).
+# Stage-320: level 5 adds the section 7 flags byte (bit 0 safe CDC installer:
+# the update wizard offers the update over USB with no key presses).
 # Only firmware above this level gets the "this program is older" note.
-NEWEST_API_LEVEL = 4
+NEWEST_API_LEVEL = 5
 
 UPDATE_NEEDED = "Firmware update needed"
 UPDATE_RECOMMENDED = "Firmware update recommended"
@@ -763,4 +765,26 @@ WIZ = {
     "cancelled": "Cancelled. Nothing was written to the unit.",
     "failed_before": "The update stopped before the copy. Nothing was written to the unit.",
     "failed_copied": "The image was copied, but the update did not finish. Read the text below.",
+    # stage-320: the update over USB (path D)
+    "usb_choice": "Update over USB (no buttons)",
+    "method_usb": "The image goes to the unit over the USB cable. The unit installs it and starts "
+                  "again by itself. You do not press a key.",
+    "method_iap": "You put the unit in upgrade mode (MENU and Power). The image goes to the drive "
+                  "of the unit.",
+    "method_iap_only": "This firmware cannot install an image over USB. You put the unit in upgrade "
+                       "mode (MENU and Power). The image goes to the drive of the unit.",
+    "backup_verified_usb": "The backup is verified. Push Next to send the image to the unit.",
+    "usb_title": "Install over USB",
+    "usb_sub": "The image goes to the unit over the USB cable. Then the unit installs it and starts "
+               "again (about 15 s with a dark or still screen).",
+    "usb_warn": "Do not unplug the unit. Do not press a key.",
+    "usb_slot_refused": "The first storage slot of the unit holds other data, so the image goes to "
+                        "the second slot. Nothing was erased.",
+    "problems_usb": "The image was installed, but the check found differences.",
+    "cancelled_usb": "Cancelled. The firmware on the unit did not change.",
+    "failed_before_usb": "The update stopped before the install. The firmware on the unit did not "
+                         "change.",
+    "failed_applied": "The install started, but the update did not finish. Read the text below. If "
+                      "the unit does not start: hold MENU, press the pinhole reset, keep MENU held "
+                      "3 to 5 s, then use Update firmware… again without the USB option.",
 }

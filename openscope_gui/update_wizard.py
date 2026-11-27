@@ -4,7 +4,12 @@ BackupDialog runs the library's calbackup.make_backup() as a worker job (the
 worker owns the port) and shows the folder, the CRC32 values and the unit ID.
 
 UpdateWizard guides one update with the library flow (update.run_update for
-paths A and C, update.run_first_install for path F). An UpdateRunner thread
+paths A, C and D, update.run_first_install for path F). Stage-320: when the
+running firmware says in DESCRIPTION section 7 (flags bit 0) that its
+installer is safe, the check page offers "Update over USB (no buttons)"
+(checked at first): path D, run_update(path="cdc"). It skips the upgrade-mode
+page; the copy page shows the staging and the install. Unchecked, or with no
+flag: path A, run_update(path="iap"). An UpdateRunner thread
 runs the flow with its own Device; before it starts, the main worker goes
 offline (port closed) and stays offline until the wizard closes, so the
 worker sends nothing to the unit during the update. The runner stops the flow
@@ -13,7 +18,7 @@ backup page: no image is copied before a verified backup of this run exists
 (paths A, C) or before the first-install acknowledgment (path F).
 
 Pages: 1 Check, 2 Backup, 3 Upgrade mode, 4 Copy, 5 Restart, 6 Result. From the
-copy on, the wizard has no Cancel and cannot close until the flow ends (an
+copy (path D: from `fwapply`) on, the wizard has no Cancel and cannot close until the flow ends (an
 extra write to the drive during the copy damages the image). The GUI never
 opens or lists files on the IAP drive: the library does the drive work.
 """
@@ -39,6 +44,7 @@ CHECK, BACKUP, ENTER, COPY, REBOOT, RESULT = range(6)
 PAGE_NAMES = ("check", "backup", "upgrade mode", "copy", "restart", "result")
 FIRMWARE_DIR_ENV = "OPENSCOPE_FIRMWARE_DIR"
 COPY_SECONDS = 14                   # a copy takes 12-14 s (stage-030), 10.7 s on unit #1 (stage-200)
+STAGE_SECONDS = 40                  # path D staging: 569 KB in 37.9-38.2 s on unit #1 (stage-320)
 
 
 # ── images ─────────────────────────────────────────────────────────────
@@ -119,11 +125,30 @@ class Image:
         return f"{m.version}, built {m.build_time or 'unknown'}, API level {m.api_level}"
 
 
-def path_for(c: Optional[labels.Compat]) -> Optional[str]:
-    """The library path for the start state: A (a running OpenScope image),
-    C (upgrade mode, no port), F (stock firmware: first install)."""
+def usb_note(e) -> str:
+    """The copy page's note for a library event of path D, in plain words.
+    A slot that the unit refused is not an error: the library tries the
+    other slot (the firmware's text stays in the update log)."""
+    if e.step == "stage" and e.kind == "info" and "refused" in e.text and "nothing erased" in e.text:
+        return labels.WIZ["usb_slot_refused"]
+    return e.text
+
+
+def offers_usb(c: Optional[labels.Compat], desc=None) -> bool:
+    """Stage-320: the running image is a safe CDC installer (section 7 flags
+    bit 0), so the update can go over USB with no key presses (path D)."""
+    ident = desc.identity if desc is not None else None
+    return c is not None and c.kind == "binary" and ident is not None and ident.safe_installer
+
+
+def path_for(c: Optional[labels.Compat], desc=None, usb: bool = True) -> Optional[str]:
+    """The library path for the start state: D (a running OpenScope image
+    that offers the update over USB, and `usb`), A (a running OpenScope
+    image), C (upgrade mode, no port), F (stock firmware: first install)."""
     if c is None:
         return None
+    if usb and offers_usb(c, desc):
+        return "D"
     return {"binary": "A", "shell_only": "A", "iap": "C", "stock": "F"}.get(c.kind)
 
 
@@ -269,6 +294,8 @@ class _Page(QtWidgets.QWizardPage):
             return -1
         if w.failed and self.pageId() < RESULT:
             return RESULT
+        if w.path == "D" and self.pageId() == BACKUP:
+            return COPY                 # no upgrade mode on the update over USB
         return self.pageId() + 1 if self.pageId() < RESULT else -1
 
     def pageId(self) -> int:
@@ -291,18 +318,26 @@ class CheckPage(_Page):
         self.combo = QtWidgets.QComboBox()
         self.choose = QtWidgets.QPushButton("Choose image…")
         self.image = _label()
+        self.usb = QtWidgets.QCheckBox(labels.WIZ["usb_choice"])
+        self.usb.setChecked(True)
+        self.method = _label()
         row = QtWidgets.QHBoxLayout()
         row.addWidget(self.combo, 1)
         row.addWidget(self.choose)
+        how = QtWidgets.QVBoxLayout()
+        how.addWidget(self.usb)
+        how.addWidget(self.method)
         self.form.addRow("Unit", self.unit)
         self.form.addRow("Firmware now", self.firmware)
         self.form.addRow("Compatibility", self.compat)
         self.form.addRow("Target image", row)
         self.form.addRow("", self.image)
+        self.form.addRow("Update method", how)
         self.setLayout(self.form)
         self.setCommitPage(True)        # no Back to this page once the flow starts
         self.combo.currentIndexChanged.connect(self._combo)
         self.choose.clicked.connect(self._choose)
+        self.usb.toggled.connect(self._usb)
 
     def initializePage(self) -> None:
         self.refresh()
@@ -333,7 +368,24 @@ class CheckPage(_Page):
                             ("This firmware works with this program." if kind == "binary" else
                              labels.WIZ["no_unit"]))
         self._fill_images()
+        self._show_method()
         self.completeChanged.emit()
+
+    def _usb(self, on: bool) -> None:
+        w = self.wiz()
+        w.use_usb = on
+        w.path = path_for(w.compat, w.desc, on)
+        self._show_method()
+        self.completeChanged.emit()
+
+    def _show_method(self) -> None:
+        w = self.wiz()
+        offers = offers_usb(w.compat, w.desc)
+        self.usb.setVisible(offers)
+        self.method.setText({"D": labels.WIZ["method_usb"],
+                             "A": labels.WIZ["method_iap"] if offers else labels.WIZ["method_iap_only"],
+                             "C": labels.WIZ["enter_c"],
+                             "F": labels.WIZ["enter_stock"]}.get(w.path, ""))
 
     def _fill_images(self) -> None:
         w = self.wiz()
@@ -408,7 +460,8 @@ class BackupPage(_Page):
             self.text.setText(up.STOCK_FILES_TEXT + "\n\n" + up.NO_KEYS_TEXT)
         else:
             self.setSubTitle(labels.WIZ["backup_sub"])
-            self.text.setText(labels.WIZ["backup_running"] if w.path == "A" else labels.WIZ["backup_disk"])
+            self.text.setText(labels.WIZ["backup_running"] if w.path in ("A", "D")
+                              else labels.WIZ["backup_disk"])
             self.bar.setRange(0, 0)
             w.start_runner()
 
@@ -497,9 +550,23 @@ class CopyPage(_Page):
         self.bar = QtWidgets.QProgressBar()
         self.bar.setRange(0, 0)
         self.text = _label()
-        for wd in (self.warn, self.bar, self.text):
+        self.note = _label()            # path D: what the library says (slot, install)
+        for wd in (self.warn, self.bar, self.text, self.note):
             lay.addWidget(wd)
         lay.addStretch(1)
+
+    def initializePage(self) -> None:
+        usb = self.wiz().path == "D"
+        self.setTitle(labels.WIZ["usb_title"] if usb else "Copy")
+        self.setSubTitle(labels.WIZ["usb_sub"] if usb else labels.WIZ["copy_sub"])
+        self.warn.setText(labels.WIZ["usb_warn"] if usb else labels.WIZ["copy_warn"])
+        self.bar.setRange(0, 0)
+        self.note.setText("")
+
+    def show_progress(self, done: Optional[int], total: Optional[int]) -> None:
+        if total:
+            self.bar.setRange(0, total)
+            self.bar.setValue(done or 0)
 
     def isComplete(self) -> bool:
         w = self.wiz()
@@ -567,7 +634,8 @@ class UpdateWizard(QtWidgets.QWizard):
         self._hooks, self._root, self._check = hooks, backup_root, check_image
         self._choose = choose_file
         self.image: Optional[Image] = None
-        self.path: Optional[str] = path_for(compat)
+        self.use_usb = True             # stage-320: the check page's "Update over USB" box
+        self.path: Optional[str] = path_for(compat, desc)
         self.runner: Optional[UpdateRunner] = None
         self.steps: List[str] = []
         self.gate_step: Optional[str] = None
@@ -607,7 +675,7 @@ class UpdateWizard(QtWidgets.QWizard):
         if self.runner is not None or self._pending_start:
             return
         self.compat = c
-        self.path = path_for(c)
+        self.path = path_for(c, self.desc, self.use_usb)
         if self.currentId() == CHECK:
             self.pages[CHECK].refresh()
 
@@ -640,9 +708,13 @@ class UpdateWizard(QtWidgets.QWizard):
         if self.path == "F":
             fn, args, gates = self._run_first, (img.data, img.manifest, img.name), ()
             kw.update(model=up.MODEL, install_ack=self.pages[BACKUP].typed.text().strip())
+        elif self.path == "D":
+            # the flow waits after the backup; staging starts on Next
+            fn, args, gates = self._run_update, (img.data, img.manifest, img.name), ("stage",)
+            kw.update(port=getattr(self.worker, "port", None), path=up.PATH_CDC)
         else:
             fn, args, gates = self._run_update, (img.data, img.manifest, img.name), ("enter", "copy")
-            kw.update(port=getattr(self.worker, "port", None))
+            kw.update(port=getattr(self.worker, "port", None), path=up.PATH_IAP)
         self.runner = UpdateRunner(fn, args, kw, gates, self)
         self.runner.event.connect(self._event)
         self.runner.gate.connect(self._gate)
@@ -653,7 +725,9 @@ class UpdateWizard(QtWidgets.QWizard):
 
     def _gate(self, step: str) -> None:
         self.gate_step = step
-        self.pages[BACKUP].result.setText(labels.WIZ["backup_verified"] + self._backup_words())
+        self.pages[BACKUP].result.setText(
+            labels.WIZ["backup_verified_usb" if self.path == "D" else "backup_verified"]
+            + self._backup_words())
         self._changed()
 
     def _backup_words(self) -> str:
@@ -662,13 +736,19 @@ class UpdateWizard(QtWidgets.QWizard):
     def _event(self, e) -> None:
         if e.kind == "step":
             self.steps.append(e.step)
-            if e.step == "copy":
+            if e.step == "stage":
+                self._t_copy = time.monotonic()
+            if e.step in ("copy", "apply"):    # path D: staging can be cancelled, fwapply cannot
                 self._lock()
         if e.text and e.kind in ("info", "wait", "step"):
             self.last_text = e.text
         page = self.currentId()
         if e.kind == "progress" and e.step == "backup" and page == BACKUP:
             self.pages[BACKUP].show_progress(e.done, e.total)
+        if e.kind == "progress" and e.step == "stage" and page == COPY:
+            self.pages[COPY].show_progress(e.done, e.total)
+        if page == COPY and self.path == "D" and e.kind in ("info", "wait") and e.text:
+            self.pages[COPY].note.setText(usb_note(e))
         if e.kind == "wait" and e.step == "enter":
             self.pages[ENTER].status.setText(labels.WIZ["enter_waiting"])
         if page == REBOOT or (page == COPY and e.step != "copy"):
@@ -679,7 +759,8 @@ class UpdateWizard(QtWidgets.QWizard):
 
     def _lock(self) -> None:
         self.locked = True
-        self._t_copy = time.monotonic()
+        if self._t_copy is None or self.path != "D":
+            self._t_copy = time.monotonic()
         self.setOption(QtWidgets.QWizard.NoCancelButton, True)
         self.button(QtWidgets.QWizard.CancelButton).hide()
         self.button(QtWidgets.QWizard.BackButton).hide()
@@ -724,30 +805,38 @@ class UpdateWizard(QtWidgets.QWizard):
     def _tick(self) -> None:
         if self.currentId() == COPY and self._t_copy is not None:
             s = time.monotonic() - self._t_copy
-            self.pages[COPY].text.setText(f"{s:.0f} s (a copy takes about {COPY_SECONDS} s)")
+            self.pages[COPY].text.setText(
+                f"{s:.0f} s (sending the image takes about {STAGE_SECONDS} s; then the unit "
+                "installs it in about 15 s)" if self.path == "D" else
+                f"{s:.0f} s (a copy takes about {COPY_SECONDS} s)")
 
     # ── result ─────────────────────────────────────────────────────────
     def result_text(self) -> Tuple[str, List[str]]:
         lines: List[str] = []
+        usb = self.path == "D"
         if self.err is not None:
             e = self.err
             if isinstance(e, up.Refused):
                 head = labels.WIZ["refused"]
             elif isinstance(e, Cancelled):
-                head = labels.WIZ["cancelled"]
+                head = labels.WIZ["cancelled_usb" if usb else "cancelled"]
             elif isinstance(e, up.UpdateError) and e.copied:
-                head = labels.WIZ["failed_copied"]
+                head = labels.WIZ["failed_applied" if usb else "failed_copied"]
             else:
-                head = labels.WIZ["failed_before"]
+                head = labels.WIZ["failed_before_usb" if usb else "failed_before"]
             lines.append(str(e))
             log = getattr(e, "log", None)
             if log:
                 lines.append(f"Update log: {log}")
         elif self.res is not None:
             r = self.res
-            head = labels.WIZ["ok"] if r.ok else labels.WIZ["problems"]
+            head = labels.WIZ["ok"] if r.ok else labels.WIZ["problems_usb" if usb else "problems"]
             lines.append("Identity: the unit runs the image of the manifest." if r.ok else
                          "Differences: " + "; ".join(r.problems))
+            if getattr(r, "slot", None):
+                lines.append(f"Installed over USB from the W25Q slot {r.slot.upper()}; the install "
+                             "record of the unit says completed." if r.ok else
+                             f"Installed over USB from the W25Q slot {r.slot.upper()}.")
             lines += ["Calibration: " + x for x in r.compare_lines]
             if r.before_backup:
                 lines.append(f"Backup before: {r.before_backup}")
