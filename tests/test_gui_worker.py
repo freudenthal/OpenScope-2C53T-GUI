@@ -382,6 +382,25 @@ class TestWorker(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIn("held", msg)
 
+    def test_held_screenshot_in_single_keeps_the_record(self):
+        """stage-300 (Q-4): in trigger Single the record is held already; STOP ... RUN
+        would re-arm Single and replace it. No run_stop at all."""
+        dev = FakeDevice()
+        dev.state = scope_state(running=True, tmode=2)
+        calls, (_, ok, msg) = self._shot(dev)
+        self.assertEqual([c for c in calls if isinstance(c, tuple) and c[0] == "run_stop"], [])
+        self.assertIn("screenshot", calls)
+        self.assertTrue(ok)
+        self.assertIn("Single record kept", msg)
+
+    def test_held_screenshot_in_normal_still_holds(self):
+        dev = FakeDevice()
+        dev.state = scope_state(running=True, tmode=1)
+        calls, (_, ok, msg) = self._shot(dev)
+        i = calls.index(("run_stop", False))
+        self.assertEqual(calls[i:i + 3], [("run_stop", False), "screenshot", ("run_stop", True)])
+        self.assertIn("held", msg)
+
     def test_held_screenshot_leaves_a_stopped_scope_stopped(self):
         dev = FakeDevice()
         dev.state = scope_state(running=False)

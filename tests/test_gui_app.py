@@ -236,6 +236,20 @@ class TestScopePanel(WindowCase):
         self.assertEqual(self.jobs(), [("set", ("trigger", ("single", "falling", "CH2", 12))),
                                        ("set", ("run", (True,)))])
 
+    def test_single_while_running_is_one_request(self):
+        """stage-300: SET_TRIGGER Single re-arms on its own; no RUN while running."""
+        self.connect(st=state(running=True, tmode=0, level=5))
+        self.win.panel.single_btn.click()
+        self.assertEqual(self.jobs(), [("set", ("trigger", ("single", "rising", "CH1", 5)))])
+
+    def test_single_twice_asks_twice(self):
+        """stage-300: already in Single and holding, Single again takes a new record."""
+        self.connect(st=state(running=True, tmode=2))
+        p = self.win.panel
+        p.single_btn.click()
+        p.single_btn.click()
+        self.assertEqual(self.jobs(), [("set", ("trigger", ("single", "rising", "CH1", 0)))] * 2)
+
     def test_run_after_single_returns_to_continuous(self):
         """After Single the unit reports running while it holds one record; Run must
         put the previous trigger mode back, not re-arm another single (user report)."""

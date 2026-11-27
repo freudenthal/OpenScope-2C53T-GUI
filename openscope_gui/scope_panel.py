@@ -11,7 +11,11 @@ Single is a trigger mode on the unit: after Single the unit reports
 "running" while it waits for, or holds, its one record. So the Run/Stop
 button counts trigger Single as not running: it shows "Run", and Run puts
 back the trigger mode in force before Single (Auto if none was seen) and
-runs. Without that, Run/Stop only re-armed another single capture.
+runs. Without that, Run left the unit in Single (before firmware stage-300
+it did nothing to the held record; from stage-300 it takes one more record).
+Single again, while the unit holds its record, takes one new record on
+stage-300 firmware. A held screenshot does not STOP and RUN in Single
+(worker.py): that would replace the record.
 
 Stage-260: ScopePanel is a panels.Panel; the level box sends through a
 panels.EditSender (one set per finished edit) and shows the reported level
@@ -227,13 +231,18 @@ class ScopePanel(Panel):
             self.worker.set("run", not s.running)
 
     def single(self) -> None:
-        """Trigger mode Single, then run: the unit takes one record and holds it."""
+        """Trigger mode Single: the unit takes one new record and holds it. On
+        stage-300 firmware every SET_TRIGGER Single re-arms, also when the unit is
+        already in Single, so a second click takes a second record. RUN only when
+        the unit is stopped: RUN in Single re-arms too, and a second re-arm would
+        only start the wait for the record again."""
         if self.st is None:
             return
         s = self.st
         self.worker.set("trigger", proto.TRIG_MODES[2], proto.TRIG_EDGES[s.trig_edge],
                         proto.TRIG_SOURCES[s.trig_source], s.trig_level)
-        self.worker.set("run", True)
+        if not s.running:
+            self.worker.set("run", True)
 
     def _channels_toggled(self, *_):
         mask = sum(1 << i for i, cb in enumerate(self.ch) if cb.isChecked())

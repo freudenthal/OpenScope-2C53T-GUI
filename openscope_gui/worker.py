@@ -649,10 +649,16 @@ class Worker(QtCore.QThread):
 
     def _screenshot_job(self, path: str, hold: bool) -> None:
         from openscope.screen import save_png
-        held = False
+        held = kept = False
         try:
             if hold and self.has_state:
-                if self.dev.scope_state().running:
+                st = self.dev.scope_state()
+                if st.running and st.trig_mode == 2:
+                    # Trigger Single holds its one record already. STOP ... RUN would
+                    # re-arm it on stage-300 firmware (RUN in Single takes a new
+                    # record) and replace the record the user is looking at.
+                    kept = True
+                elif st.running:
                     self.dev.run_stop(False)
                     held = True
             s = self.dev.screenshot(cancel=self._halt.is_set)     # a close stops the dump
@@ -663,7 +669,7 @@ class Worker(QtCore.QThread):
             self._poll_state()
         save_png(path, s.w, s.h, s.indexed4, scale=2)
         crc = "transport CRC ok, screen changed during capture" if s.torn else "CRC ok"
-        how = ", held" if held else ""
+        how = ", held" if held else (", Single record kept" if kept else "")
         self._done("screenshot", True, f"{path} ({s.w}x{s.h}, {crc}{how})")
 
     def _fail_queued_jobs(self, why: str) -> None:
