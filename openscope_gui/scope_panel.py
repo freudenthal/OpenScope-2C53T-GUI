@@ -1,5 +1,5 @@
 """Oscilloscope control panel (stage-087): the stage-085 controls in practical
-units, probe ×1/×10 per channel and a Single button.
+units, probe ×1/×10 and DC/AC coupling (stage-352) per channel and a Single button.
 
 The widgets fill from SCOPE_STATE and the device description without sending
 anything: combos act on `activated` (user only), the level on
@@ -110,19 +110,27 @@ class ScopePanel(Panel):
         self.tb_cb.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
         self.tb_cb.activated.connect(lambda i: self.worker.set("timebase", self.tb_cb.itemData(i)))
         f.addRow("Time/div", self.tb_cb)
-        self.vdiv_cb, self.probe_cb = [], []
+        self.vdiv_cb, self.probe_cb, self.coupling_cb = [], [], []
         for ch in (1, 2):
             cb = QtWidgets.QComboBox()
             cb.activated.connect(lambda i, ch=ch, cb=cb: self.worker.set("vdiv", ch, cb.itemData(i)))
             pb = QtWidgets.QComboBox()
             fill_combo(pb, labels.probe_items(), None)
             pb.activated.connect(lambda i, ch=ch, pb=pb: self.worker.set("probe", ch, pb.itemData(i)))
-            for c in (cb, pb):
+            # stage-352: DC/AC relay (API level 6); off until a state reports it
+            kb = QtWidgets.QComboBox()
+            fill_combo(kb, labels.coupling_items(), None)
+            kb.activated.connect(lambda i, ch=ch, kb=kb: self.worker.set("coupling", ch, kb.itemData(i)))
+            kb.setEnabled(False)
+            kb.setToolTip(labels.COUPLING_OFF_TIP)
+            for c in (cb, pb, kb):
                 c.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
             f.addRow(f"CH{ch} volts/div", cb)
             f.addRow(f"CH{ch} probe", pb)
+            f.addRow(f"CH{ch} coupling", kb)
             self.vdiv_cb.append(cb)
             self.probe_cb.append(pb)
+            self.coupling_cb.append(kb)
         self.tmode_cb = QtWidgets.QComboBox()
         self.tedge_cb = QtWidgets.QComboBox()
         self.tsrc_cb = QtWidgets.QComboBox()
@@ -209,6 +217,10 @@ class ScopePanel(Panel):
             fill_combo(cb, labels.vdiv_items(d, i + 1, probe, self.show_uncalibrated, r), r)
             fill_combo(self.probe_cb[i], labels.probe_items(), probe)
             self.probe_cb[i].setEnabled(s.probe is not None)
+            kb = self.coupling_cb[i]
+            fill_combo(kb, labels.coupling_items(), s.coupling[i] if s.coupling else None)
+            kb.setEnabled(s.coupling is not None)
+            kb.setToolTip("" if s.coupling is not None else labels.COUPLING_OFF_TIP)
         fill_combo(self.tmode_cb, labels.word_items(labels.TRIG_MODE_WORDS, "Trigger mode"), s.trig_mode)
         fill_combo(self.tedge_cb, labels.word_items(labels.TRIG_EDGE_WORDS, "Trigger edge"), s.trig_edge)
         fill_combo(self.tsrc_cb, labels.source_items(), s.trig_source)

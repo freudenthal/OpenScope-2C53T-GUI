@@ -29,9 +29,11 @@ def desc():
     return proto.parse_description(REAL_DESCRIPTION)
 
 
-def state(tb=0x10, r1=7, r2=7, probe=(10, 1), src=0, level=38, running=True, tier=2, rate=12490):
+def state(tb=0x10, r1=7, r2=7, probe=(10, 1), src=0, level=38, running=True, tier=2, rate=12490,
+          coupling=(0, 0)):
     ch = (proto.ScopeChannel(True, r1, 2, 26030850), proto.ScopeChannel(True, r2, 2, 2466778))
-    return proto.ScopeState(1, 0, running, tb, tb, tier, 0, 0, src, level, rate, 0xAF, 32, ch, probe)
+    return proto.ScopeState(1, 0, running, tb, tb, tier, 0, 0, src, level, rate, 0xAF, 32, ch, probe,
+                            coupling)
 
 
 class TestFixture(unittest.TestCase):
@@ -172,6 +174,25 @@ class TestStateWords(unittest.TestCase):
         self.assertEqual(lines[0], "Running · 2.56 ms/div · 12.49 kS/s (measured)")
         self.assertEqual(lines[1], "CH1 26 V/div (probe ×10, measured)")
         self.assertTrue(lines[3].startswith("Trigger Auto · Rising edge · CH1 · level +"))
+
+    def test_coupling_words(self):
+        """stage-352: AC shows in the channel words; DC (the normal case) does not."""
+        lines = labels.state_lines(state(coupling=(1, 0)), desc())
+        self.assertEqual(lines[1], "CH1 26 V/div (probe ×10, AC, measured)")
+        self.assertNotIn("DC", lines[2])
+        self.assertNotIn("AC", labels.state_lines(state(coupling=None), desc())[1])
+
+    def test_coupling_items(self):
+        items = labels.coupling_items()
+        self.assertEqual([(i.value, i.text) for i in items], [(0, "DC"), (1, "AC")])
+        self.assertIn("7.5 Hz", items[1].tooltip)
+
+    def test_coupling_info_row(self):
+        st = proto.Status(1, 0, 90, proto.FLAG_CAPTURE_READY, 4100, 1000, 0, 0, "fw")
+        rows = dict(labels.info_lines("fw", "COM7", st, state(coupling=(0, 1)), None))
+        self.assertEqual(rows["Coupling"], "CH1 DC, CH2 AC")
+        rows = dict(labels.info_lines("fw", "COM7", st, state(coupling=None), None))
+        self.assertEqual(rows["Coupling"], "not reported by this firmware")
 
     def test_single_in_words(self):
         s = proto.ScopeState(1, 0, True, 0x10, 0x10, 2, 2, 0, 0, 0, 12490, 0x80, 32, state().ch, (10, 1))

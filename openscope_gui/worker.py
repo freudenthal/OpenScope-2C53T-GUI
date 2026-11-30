@@ -20,7 +20,8 @@ polled again until the next connect.
 
 Stage-087: at connect the worker asks once for the device description
 (GET_DESCRIPTION; `Device` caches it per connection) and emits it, or None
-for firmware without it. `set("probe", ch, f)` sets the probe. The window can
+for firmware without it. `set("probe", ch, f)` sets the probe;
+`set("coupling", ch, c)` the DC/AC relay (stage-352, API level 6). The window can
 choose the port (`set_port`, None = automatic) and go offline (`set_online`).
 `request_info()` collects the `openscope info` data for a dialog; `shell()`
 runs one debug-shell line, and refuses the I-40 commands (`cal restore`,
@@ -109,6 +110,8 @@ CAPS = ("scope", "meter", "siggen")
 SETTERS = {"mode": ("set_mode", "scope"), "timebase": ("set_timebase", "scope"),
            "vdiv": ("set_vdiv", "scope"), "trigger": ("set_trigger", "scope"),
            "run": ("run_stop", "scope"), "probe": ("set_probe", "scope"),
+           # stage-352: SET_COUPLING (stage-351); the relay read back via SCOPE_STATE
+           "coupling": ("set_coupling", "scope"),
            # stage-275: SET_METER_MODE (stage-272); ACK = queued, the reading's
            # submode shows the function in force
            "meter_function": ("set_meter_function", "meter"),

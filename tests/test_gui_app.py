@@ -40,10 +40,11 @@ HEX = re.compile(r"0x[0-9A-Fa-f]")
 KEY_NAME = re.compile(r"\b(MOVE|SELECT|TRIGGER|PRM|AUTO|SAVE|MENU|OK|UP|DOWN|LEFT|RIGHT|POWER)\b")
 
 
-def state(running=True, tb=0x10, mode=0, r1=7, r2=7, tmode=0, edge=0, src=0, level=0, probe=(10, 1)):
+def state(running=True, tb=0x10, mode=0, r1=7, r2=7, tmode=0, edge=0, src=0, level=0, probe=(10, 1),
+          coupling=(0, 0)):
     ch = (proto.ScopeChannel(True, r1, 2, 26030850), proto.ScopeChannel(True, r2, 2, 2466778))
     return proto.ScopeState(1, mode, running, tb, tb, 2, tmode, edge, src, level, 12490, 0x80, 32, ch,
-                            probe)
+                            probe, coupling)
 
 
 def status(mode=0):
@@ -229,6 +230,29 @@ class TestScopePanel(WindowCase):
         self.assertEqual(self.jobs(), [("set", ("timebase", (0x14,))), ("set", ("vdiv", (2, 5))),
                                        ("set", ("probe", (1, 1))), ("set", ("run", (False,))),
                                        ("set", ("trigger", ("normal", "rising", "CH1", 0)))])
+
+    def test_coupling_combo_follows_the_state_and_sets_the_relay(self):
+        """stage-352: DC/AC per channel; a state change (a unit key) sends nothing."""
+        self.connect(st=state(coupling=(1, 0)))
+        p = self.win.panel
+        self.assertEqual([cb.currentText() for cb in p.coupling_cb], ["AC", "DC"])
+        self.assertTrue(all(cb.isEnabled() for cb in p.coupling_cb))
+        self.assertEqual(self.jobs(), [])
+        self.win._scope_state(state(coupling=(0, 1)))          # the unit's own keys toggled both
+        self.assertEqual([cb.currentText() for cb in p.coupling_cb], ["DC", "AC"])
+        self.assertEqual(self.jobs(), [])
+        p.coupling_cb[0].activated.emit(p.coupling_cb[0].findData(1))
+        p.coupling_cb[1].activated.emit(p.coupling_cb[1].findData(0))
+        self.assertEqual(self.jobs(), [("set", ("coupling", (1, 1))), ("set", ("coupling", (2, 0)))])
+
+    def test_coupling_combo_is_off_on_firmware_without_it(self):
+        """A 38 B SCOPE_STATE (API level below 6) has no coupling: the combo is off and says why."""
+        self.connect(st=state(coupling=None))
+        for cb in self.win.panel.coupling_cb:
+            self.assertFalse(cb.isEnabled())
+            self.assertIn("API level 6", cb.toolTip())
+            self.assertEqual(cb.currentIndex(), -1)
+        self.assertEqual(self.jobs(), [])
 
     def test_single_is_trigger_single_then_run(self):
         self.connect(st=state(running=False, edge=1, src=1, level=12))

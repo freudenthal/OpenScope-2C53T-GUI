@@ -514,6 +514,11 @@ class DescDevice(FakeDevice):
     def set_probe(self, ch, factor):
         self._set("set_probe", ch, factor, probe=(factor, 1) if ch == 1 else (10, factor))
 
+    def set_coupling(self, ch, coupling):
+        c = list(self.state.coupling or (0, 0))
+        c[ch - 1] = coupling
+        self._set("set_coupling", ch, coupling, coupling=tuple(c))
+
     def ping(self):
         return "fake fw"
 
@@ -556,6 +561,18 @@ class TestWorkerStage087(unittest.TestCase):
         self.assertIn(("set_probe", 1, 1), dev.calls)
         self.assertEqual(self.ev["state"][-1].probe, (1, 1))
         self.assertIn(("probe", True), self.ev_set)
+
+    def test_coupling_set_then_state(self):
+        """stage-352: SET_COUPLING, then SCOPE_STATE read back and emitted."""
+        dev = DescDevice(self.d)
+        w = self.make(Opener(dev))
+        w.step()
+        w.set("coupling", 2, 1)
+        w.step()
+        self.assertIn(("set_coupling", 2, 1), dev.calls)
+        self.assertGreater(dev.calls.index("scope_state", dev.calls.index(("set_coupling", 2, 1))), 0)
+        self.assertEqual(self.ev["state"][-1].coupling, (0, 1))
+        self.assertIn(("coupling", True), self.ev_set)
 
     def test_failed_set_emits_set_done_false(self):
         dev = DescDevice(self.d)

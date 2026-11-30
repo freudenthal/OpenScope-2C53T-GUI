@@ -192,6 +192,17 @@ def probe_items() -> List[Item]:
             for f in proto.PROBE_FACTORS]
 
 
+# Stage-352: the coupling relay (SET_COUPLING, API level 6). The AC corner
+# was measured on the Hantek bench in stage-351 (CH1 7.46 Hz, CH2 7.69 Hz).
+COUPLING_TIPS = {0: "DC: the trace shows the DC level",
+                 1: "AC: blocks DC; −3 dB near 7.5 Hz (measured)"}
+COUPLING_OFF_TIP = "Needs firmware with API level 6 (update the firmware)"
+
+
+def coupling_items() -> List[Item]:
+    return [Item(c, proto.COUPLINGS[c], COUPLING_TIPS[c], "measured") for c in sorted(proto.COUPLINGS)]
+
+
 def word_items(words: dict, what: str) -> List[Item]:
     return [Item(k, v, f"{what} {k}", "measured") for k, v in sorted(words.items())]
 
@@ -280,6 +291,8 @@ def level_tooltip(state: Optional[proto.ScopeState]) -> str:
 def channel_words(state: proto.ScopeState, i: int) -> str:
     c = state.ch[i]
     probe = f"probe ×{state.probe[i]}" if state.probe else "probe not reported"
+    if state.coupling_name(i + 1) == "AC":     # stage-352: DC is the normal case, not shown
+        probe += ", AC"
     if c.uv_per_div:           # SCOPE_STATE uv_per_div includes the probe (C-100)
         return f"CH{i + 1} {_approx(c.tier_name)}{fmt_volts_div(c.uv_per_div / 1e6)} ({probe}, {tier_word(c.tier_name)})"
     return f"CH{i + 1} no volts meaning on this range ({probe})"
@@ -411,6 +424,8 @@ def info_lines(version: str, port: str, st: proto.Status, state: Optional[proto.
             ("USB health", f"{st.usb_tx_stalls} transmit stalls, {st.usb_heals} self-heals"),
             ("Probe settings", ", ".join(f"CH{i + 1} ×{f}" for i, f in enumerate(probe))
              if probe else "not reported by this firmware"),
+            ("Coupling", ", ".join(f"CH{i + 1} {state.coupling_name(i + 1)}" for i in range(2))
+             if state is not None and state.coupling else "not reported by this firmware"),
             ("Description", "received" if desc else "not sent by this firmware")]
     ident = desc.identity if desc is not None else None
     if ident is not None:           # section 7 (stage-190): dialogs only, never the main window
@@ -435,8 +450,9 @@ REQUIRED_API_LEVEL = 1
 # level 4 adds GET_WAVEFORM newer_than (the scope poll; lower levels fall back).
 # Stage-320: level 5 adds the section 7 flags byte (bit 0 safe CDC installer:
 # the update wizard offers the update over USB with no key presses).
+# Stage-352: level 6 (stage-351) adds SET_COUPLING and the SCOPE_STATE coupling bytes; below it the coupling control is off.
 # Only firmware above this level gets the "this program is older" note.
-NEWEST_API_LEVEL = 5
+NEWEST_API_LEVEL = 6
 
 UPDATE_NEEDED = "Firmware update needed"
 UPDATE_RECOMMENDED = "Firmware update recommended"
@@ -563,7 +579,8 @@ def note_words(text: str) -> str:
 
 
 SET_WORDS = {"mode": "Unit mode", "timebase": "Timebase", "vdiv": "Volts/div", "trigger": "Trigger",
-             "run": "Run/stop", "probe": "Probe", "meter_function": "Meter function",
+             "run": "Run/stop", "probe": "Probe", "coupling": "Coupling",
+             "meter_function": "Meter function",
              "siggen": "Signal generator"}
 
 
