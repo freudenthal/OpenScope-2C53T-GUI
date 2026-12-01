@@ -116,15 +116,6 @@ class TestEditSender(unittest.TestCase):
 class TestPanels(unittest.TestCase):
     setUpClass = TestEditSender.setUpClass
 
-    def test_placeholder_panel(self):
-        p = panels.PlaceholderPanel(1, "Multimeter function controls come in stage 275.")
-        self.assertIsInstance(p, panels.Panel)
-        self.assertEqual((p.mode, p.text()), (1, "Multimeter function controls come in stage 275."))
-        p.set_description(None)
-        p.set_state(object())
-        p.clear()
-        self.assertTrue(p.label.isEnabled())                    # the text stays readable
-
     def test_panel_interface(self):
         p = panels.Panel()
         for name in ("set_description", "set_state", "clear", "set_enabled"):

@@ -101,15 +101,6 @@ def median_period(x: np.ndarray) -> Optional[float]:
     return float(good.mean()) if len(good) else None
 
 
-def fmt_time(s: float) -> str:
-    a = abs(s)
-    if a >= 1:
-        return f"{s:.4g} s"
-    if a >= 1e-3:
-        return f"{s * 1e3:.4g} ms"
-    return f"{s * 1e6:.4g} µs"
-
-
 def fmt_hz(f: float) -> str:
     a = abs(f)
     if a >= 1e5:
@@ -304,7 +295,7 @@ class ScopeView(QtWidgets.QWidget):
         parts = []
         if fs:
             dt = di / fs
-            parts.append(f"Δt {fmt_time(dt)}" + (f" (1/Δt {fmt_hz(1 / abs(dt))})" if di else ""))
+            parts.append(f"Δt {labels.fmt_time(dt, digits=4)}" + (f" (1/Δt {fmt_hz(1 / abs(dt))})" if di else ""))
         else:
             parts.append(f"Δ {di} samples (no trustworthy rate)")
         for row, ch in enumerate(f.channels):

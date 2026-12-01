@@ -15,9 +15,6 @@ the unit reports".
   when the widget has no focus and the value changed, with signals blocked, so
   a state update never overwrites text being typed and never sends (code review
   2026-11-23 Q-1).
-* `PlaceholderPanel`: one line of text, for a mode whose controls come later
-  (no tab uses it since stage-285: Multimeter stage-275, Signal generator
-  stage-285).
 """
 from __future__ import annotations
 
@@ -144,20 +141,3 @@ class Panel(QtWidgets.QWidget):
 
     def set_enabled(self, on: bool) -> None:
         self.setEnabled(on)
-
-
-class PlaceholderPanel(Panel):
-    def __init__(self, mode: int, text: str, parent=None):
-        super().__init__(parent)
-        self.mode = mode
-        lay = QtWidgets.QVBoxLayout(self)
-        self.label = QtWidgets.QLabel(text)
-        self.label.setWordWrap(True)
-        lay.addWidget(self.label)
-        lay.addStretch(1)
-
-    def clear(self) -> None:
-        """Nothing to clear: the text stays readable."""
-
-    def text(self) -> str:
-        return self.label.text()

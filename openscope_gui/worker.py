@@ -122,10 +122,21 @@ SETTERS = {"mode": ("set_mode", "scope"), "timebase": ("set_timebase", "scope"),
            # stage-285: SET_SIGGEN (stage-282); the reply is the state in force,
            # read again with GET_SIGGEN
            "siggen": ("set_siggen", "siggen")}
-NOT_READY = 0x07
-NO_NEW_DATA = 0x0E      # stage-315: GET_WAVEFORM newer_than = the record in force (not an error)
+
+
+def _nak_code(name: str) -> int:
+    """The NAK code of an error name in the library's proto.ERRORS (stage-339).
+    A name the library does not have fails at import, not on the first NAK."""
+    for code, n in proto.ERRORS.items():
+        if n == name:
+            return code
+    raise ImportError(f"openscope.proto.ERRORS has no {name}: library too old for this GUI")
+
+
+NOT_READY = _nak_code("NOT_READY")
+NO_NEW_DATA = proto.ERR_NO_NEW_DATA     # stage-315: GET_WAVEFORM newer_than = the record in force (not an error)
 # NAKs of GET_SIGGEN that mean "this firmware has no generator control"
-SIGGEN_ABSENT_NAKS = (0x01, 0x09)       # UNKNOWN_CMD, UNSUPPORTED
+SIGGEN_ABSENT_NAKS = (_nak_code("UNKNOWN_CMD"), _nak_code("UNSUPPORTED"))
 METER_BLANK_NOTE = "meter blank: NOT_READY"
 
 
@@ -587,7 +598,7 @@ class Worker(QtCore.QThread):
         fn = getattr(self.dev, "siggen", None)
         try:
             if fn is None:
-                raise Nak(getattr(proto, "CMD_GET_SIGGEN", 0x2C), 0x09)
+                raise Nak(proto.CMD_GET_SIGGEN, _nak_code("UNSUPPORTED"))
             s = fn()
         except Nak as e:
             if e.code in SIGGEN_ABSENT_NAKS and self.caps["siggen"] is None:

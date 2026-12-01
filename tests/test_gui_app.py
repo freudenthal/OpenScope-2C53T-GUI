@@ -28,7 +28,7 @@ if HAVE_QT:
     from openscope_gui.app import MainWindow  # noqa: E402
     from openscope_gui.window import PORT_BUSY_TEXT, SETTINGS_BANNER  # noqa: E402
     from openscope_gui.worker import Event, MeterSample, ScopeFrame, Worker, shell_refused  # noqa: E402
-    from openscope_gui.panels import Panel, PlaceholderPanel  # noqa: E402
+    from openscope_gui.panels import Panel  # noqa: E402
     from openscope_gui import labels  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -732,7 +732,6 @@ class TestStage260Window(WindowCase):
         from openscope_gui.siggen_panel import SiggenPanel
         self.assertIsInstance(self.win.panels[1], MeterPanel)
         self.assertIsInstance(self.win.panels[2], SiggenPanel)
-        self.assertFalse([p for p in self.win.panels.values() if isinstance(p, PlaceholderPanel)])
         texts = " ".join(l.text() for l in self.win.findChildren(QtWidgets.QLabel))
         self.assertNotRegex(texts, r"stage \d")
 

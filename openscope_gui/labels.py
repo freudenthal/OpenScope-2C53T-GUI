@@ -54,14 +54,15 @@ def _sig(x: float, digits: int = 3) -> str:
     return f"{x:.{digits}g}"
 
 
-def fmt_time(s: Optional[float]) -> str:
-    """0.00256 -> '2.56 ms'; None -> 'not calibrated'."""
+def fmt_time(s: Optional[float], digits: int = 3) -> str:
+    """0.00256 -> '2.56 ms'; None -> 'not calibrated'. `digits` significant
+    digits (the cursor Δt uses 4, stage-339)."""
     if s is None:
         return "not calibrated"
     for unit, k in (("s", 1.0), ("ms", 1e-3), ("µs", 1e-6), ("ns", 1e-9)):
         if abs(s) >= k:
-            return f"{_sig(s / k)} {unit}"
-    return f"{_sig(s / 1e-9)} ns"
+            return f"{_sig(s / k, digits)} {unit}"
+    return f"{_sig(s / 1e-9, digits)} ns"
 
 
 def fmt_time_div(s: Optional[float]) -> str:
