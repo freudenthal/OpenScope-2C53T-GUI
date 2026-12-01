@@ -274,6 +274,69 @@ class TestTriggerNotes(unittest.TestCase):
         self.assertIn("trigger level outside the CH1 signal", labels.frame_notes(f, state(src=0, level=lv2), d))
 
 
+# stage-342: the window made the status red when a note started with one of these
+OLD_RED_PREFIXES = ("held record", "single record", "record taken", "trigger level outside",
+                    "the unit triggers on CH1")
+
+
+class TestFrameNoteKinds(unittest.TestCase):
+    """frame_note_items() (stage-342): every note has a kind; the red kinds are
+    the 5 texts the window used to match with startswith."""
+
+    def check(self, kind, frame, st, d=None):
+        items = labels.frame_note_items(frame, st, d if d is not None else desc())
+        self.assertEqual(labels.frame_notes(frame, st, d if d is not None else desc()),
+                         [t for _, t in items])
+        for k, t in items:
+            self.assertIn(k, labels.FRAME_NOTE_KINDS, t)
+            self.assertEqual(k in labels.WARN_NOTE_KINDS, t.startswith(OLD_RED_PREFIXES), t)
+        self.assertIn(kind, [k for k, _ in items])
+        return dict(items)[kind]
+
+    def test_the_red_kinds_are_the_old_prefixes(self):
+        self.assertEqual(len(labels.WARN_NOTE_KINDS), len(OLD_RED_PREFIXES))
+        self.assertLessEqual(labels.WARN_NOTE_KINDS, set(labels.FRAME_NOTE_KINDS))
+
+    def test_uncalibrated(self):
+        t = self.check("uncalibrated", FakeFrame(tb=0x08, rate=0, tier="none"), None)
+        self.assertEqual(t, "timebase not calibrated")
+
+    def test_provisional(self):
+        self.assertEqual(self.check("provisional", FakeFrame(tier="provisional"), None),
+                         "sample rate provisional")
+
+    def test_rate_withheld(self):
+        f = FakeFrame()
+        f.waves = (proto.Waveform(1, 0, proto.WAVE_FLAG_TB_MEASURED | proto.WAVE_FLAG_TB_DISAGREES,
+                                  0x10, 7, 1024, 24, 12490, 26030850, 32, 24, bytes(range(256)) * 4),)
+        self.assertTrue(self.check("rate_withheld", f, None).startswith("rate withheld"))
+
+    def test_held(self):
+        self.assertEqual(self.check("held", FakeFrame(), state(running=False)), "held record")
+
+    def test_single(self):
+        s = proto.ScopeState(1, 0, True, 0x10, 0x10, 2, 2, 0, 0, 0, 12490, 0x80, 32, state().ch, (10, 1))
+        self.assertEqual(self.check("single", FakeFrame(), s), "single record")
+
+    def test_record_taken(self):
+        t = self.check("record_taken", FakeFrame(tb=0x0F), state(tb=0x10))
+        self.assertEqual(t, "record taken at 1.28 ms/div (now 2.56 ms/div)")
+
+    def test_trigger_outside(self):
+        f = FakeFrame()
+        f.waves = (proto.Waveform(1, 0, 0, 0x10, 7, 1024, 24, 12490, 26030850, 32, 24,
+                                  bytes([10, 100]) * 512),)
+        self.assertEqual(self.check("trigger_outside", f, state(level=21)),
+                         "trigger level outside the CH1 signal")
+
+    def test_ch2_source(self):
+        labels.CH2_TRIGGER_WORKS = False
+        try:
+            self.assertEqual(self.check("ch2_source", FakeFrame(), state(src=1)), labels.CH2_SOURCE_NOTE)
+        finally:
+            labels.CH2_TRIGGER_WORKS = True
+
+
 class TestNotes(unittest.TestCase):
     def test_note_words(self):
         self.assertEqual(labels.note_words("NO_CAPTURE_DATA"), "No capture yet")

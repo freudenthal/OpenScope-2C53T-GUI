@@ -134,7 +134,7 @@ def about_text(firmware: str, info: Optional[dict] = None) -> str:
             ("Bundled firmware", bundled),
             ("PySide6", qt), ("pyqtgraph", pg), ("Python", py)]
     body = "".join(f"<tr><td>{html.escape(a)}</td><td>&nbsp;{html.escape(b)}</td></tr>" for a, b in rows)
-    return ("<b>OpenScope 2C53T</b><p>Live oscilloscope, multimeter and control of the FNIRSI "
+    return ("<b>OpenScope 2C53T</b><p>Live oscilloscope, multimeter, signal generator and control of the FNIRSI "
             f"2C53T running OpenScope firmware, over USB.</p><table>{body}</table>")
 
 

@@ -765,8 +765,12 @@ class TestStage260Window(WindowCase):
         w._worker_event(Event("meter_blank", False, "NOT_READY"))
         self.assertTrue(w.meter.blank)
         self.assertEqual(w.meter.big.styleSheet(), w.meter.BLANK_STYLE)
-        w._worker_event(Event("nak", False, "NO_CAPTURE_DATA"))    # other kinds: no change
-        self.assertTrue(w.meter.blank)
+        # stage-342: every other kind is logged too, and does not change the meter
+        others = [Event("nak", False, "NO_CAPTURE_DATA"), Event("job", False, "screenshot"),
+                  Event("protocol", False, "bad reply"), Event("timeout", False, "GET_STATUS")]
+        for e in others:
+            w._worker_event(e)
+            self.assertTrue(w.meter.blank, e.kind)
         w._worker_event(Event("meter_ok", True))
         self.assertFalse(w.meter.blank)
         w._note("meter blank: NOT_READY")
@@ -775,8 +779,100 @@ class TestStage260Window(WindowCase):
         w._events = None
         with open(events, encoding="utf-8") as f:
             lines = f.read().splitlines()
-        self.assertEqual([l.split(" ", 2)[2] for l in lines if " event " in l],
-                         ["event meter_blank NOT_READY", "event meter_ok"])
+        logged = [l.split(" ", 2)[2] for l in lines if " event " in l]
+        self.assertEqual(logged, ["event meter_blank NOT_READY", "event nak NO_CAPTURE_DATA",
+                                  "event job screenshot", "event protocol bad reply",
+                                  "event timeout GET_STATUS", "event meter_ok"])
+        from openscope_gui.worker import EVENT_KINDS
+        self.assertEqual(sorted(l.split(" ")[1] for l in logged), sorted(EVENT_KINDS))
+        for l in lines:
+            if " event " in l:
+                self.assertRegex(l, r"^\d+\.\d{3} \d\d:\d\d:\d\d event [a-z_]+")
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6/numpy/pyqtgraph not installed (pip install -e .[gui])")
+class TestStage342Window(WindowCase):
+    def menus_with(self, action):
+        return [m.title() for m in self.win.menuBar().findChildren(QtWidgets.QMenu)
+                if action in m.actions()]
+
+    def test_unit_keys_in_one_menu(self):
+        self.assertEqual(self.menus_with(self.win.act_keys), ["&View"])
+
+    def test_status_is_red_from_the_note_kinds(self):
+        red = "color:#eb5757; font-weight:bold"
+        self.connect(st=state(running=False))
+        self.win._frame(frame())
+        self.win._update_scope_status()
+        self.assertEqual(self.win.sb_scope.styleSheet(), red)            # held record
+        self.win._scope_state(state())
+        self.win._update_scope_status()
+        self.assertEqual(self.win.sb_scope.styleSheet(), "")              # running, same settings
+        self.win._scope_state(state(tb=0x0F))
+        self.win._update_scope_status()
+        self.assertEqual(self.win.sb_scope.styleSheet(), red)            # record taken at ...
+
+    def test_about_names_the_signal_generator(self):
+        from openscope_gui import dialogs
+        self.assertIn("signal generator", dialogs.about_text("x", {}))
+
+    def info(self):
+        return {"version": "OpenScope fake fw", "port": "COMFAKE", "status": status(),
+                "state": state(), "description": self.desc}
+
+    def test_device_info_rows_and_failure_text(self):
+        from openscope_gui import dialogs
+        dlg = dialogs.DeviceInfoDialog()
+        dlg.show()
+        try:
+            self.assertTrue(dlg.wait.isVisible())
+            info = self.info()
+            rows = labels.info_lines(info["version"], info["port"], info["status"], info["state"],
+                                     info["description"])
+            self.assertGreater(len(rows), 3)
+            dlg.show_info(info)
+            self.assertEqual(dlg.form.rowCount(), len(rows))
+            self.assertFalse(dlg.wait.isVisible())
+            first = dlg.form.itemAt(0, QtWidgets.QFormLayout.FieldRole).widget()
+            self.assertEqual(first.text(), rows[0][1])
+            dlg.show_info(info)                                 # a second answer replaces the rows
+            self.assertEqual(dlg.form.rowCount(), len(rows))
+            dlg.failed("TIMEOUT")
+            self.assertTrue(dlg.wait.text().startswith("No answer from the unit"), dlg.wait.text())
+        finally:
+            dlg.close()
+            dlg.deleteLater()
+
+    def test_debug_console_refusal_and_output(self):
+        from openscope_gui import dialogs
+
+        class FakeWorker(QtCore.QObject):
+            shell_out = QtCore.Signal(str, str)
+
+            def __init__(self):
+                super().__init__()
+                self.sent = []
+
+            def shell(self, line):
+                self.sent.append(line)
+
+        fw = FakeWorker()
+        dlg = dialogs.DebugConsoleDialog(fw)
+        try:
+            dlg.line.setText("mem write 0x20000000 1")
+            dlg.send()
+            self.assertEqual(fw.sent, [])
+            self.assertIn("refused", dlg.out.toPlainText())
+            self.assertEqual(dlg.line.text(), "")
+            dlg.line.setText("version")
+            dlg.send()
+            self.assertEqual(fw.sent, ["version"])
+            fw.shell_out.emit("version", "OpenScope fake fw\n")
+            self.assertTrue(dlg.out.toPlainText().endswith("> version\nOpenScope fake fw"),
+                            dlg.out.toPlainText())
+        finally:
+            dlg.close()
+            dlg.deleteLater()
 
 
 METER_NAMES = (("DC Voltage", "V"), ("AC Voltage", "V"), ("DC mA", "mA"), ("DC Current", "A"),

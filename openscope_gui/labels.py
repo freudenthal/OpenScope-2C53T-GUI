@@ -343,17 +343,26 @@ def trigger_channel(state: Optional[proto.ScopeState]) -> int:
     return 0
 
 
-def frame_notes(frame, state: Optional[proto.ScopeState], desc: Optional[proto.Description]) -> List[str]:
-    """Trust notes for a shown frame against the state in force, in words.
-    `frame` is a gui.worker.ScopeFrame (duck-typed: timebase_idx, waves,
-    sample_rate_hz, timebase_tier)."""
+# stage-342: the kind of each frame note. The status bar is red for these kinds
+# (the frame on screen is not what the unit does now, or the trigger cannot fire).
+FRAME_NOTE_KINDS = ("uncalibrated", "provisional", "rate_withheld", "trigger_outside",
+                    "ch2_source", "single", "held", "record_taken")
+WARN_NOTE_KINDS = frozenset({"single", "held", "record_taken", "trigger_outside", "ch2_source"})
+
+
+def frame_note_items(frame, state: Optional[proto.ScopeState],
+                     desc: Optional[proto.Description]) -> List[Tuple[str, str]]:
+    """Trust notes for a shown frame against the state in force, as (kind, text)
+    pairs; kinds from FRAME_NOTE_KINDS (stage-342). `frame` is a
+    gui.worker.ScopeFrame (duck-typed: timebase_idx, waves, sample_rate_hz,
+    timebase_tier)."""
     notes = []
     if not frame.sample_rate_hz:
-        notes.append("timebase not calibrated")
+        notes.append(("uncalibrated", "timebase not calibrated"))
     elif frame.timebase_tier == "provisional":
-        notes.append("sample rate provisional")
+        notes.append(("provisional", "sample rate provisional"))
     if frame.waves and frame.waves[0].timebase_disagrees:
-        notes.append("rate withheld: the unit's screen shows another timebase")
+        notes.append(("rate_withheld", "rate withheld: the unit's screen shows another timebase"))
     if state is None:
         return notes
     fire = trigger_counts(desc, state)
@@ -362,13 +371,13 @@ def frame_notes(frame, state: Optional[proto.ScopeState], desc: Optional[proto.D
     if fire is not None and shown:
         body = shown[0].samples[shown[0].head_skip:]
         if body and not (min(body) < fire <= max(body)):
-            notes.append(f"trigger level outside the CH{src + 1} signal")
+            notes.append(("trigger_outside", f"trigger level outside the CH{src + 1} signal"))
     if state.trig_source == 1 and not CH2_TRIGGER_WORKS:
-        notes.append(CH2_SOURCE_NOTE)
+        notes.append(("ch2_source", CH2_SOURCE_NOTE))
     if state.trig_mode == 2:
-        notes.insert(0, "single record")
+        notes.insert(0, ("single", "single record"))
     elif not state.running:
-        notes.insert(0, "held record")
+        notes.insert(0, ("held", "held record"))
     diffs = []
     if frame.timebase_idx != state.timebase_code:
         then = desc.time_per_div(frame.timebase_idx) if desc else None
@@ -383,8 +392,13 @@ def frame_notes(frame, state: Optional[proto.ScopeState], desc: Optional[proto.D
             diffs.append(f"{w.channel_name} {fmt_volts_div(then_v)} (now {fmt_volts_div(now_v)})"
                          if then_v and now_v else f"{w.channel_name} another range")
     if diffs:
-        notes.append("record taken at " + ", ".join(diffs))
+        notes.append(("record_taken", "record taken at " + ", ".join(diffs)))
     return notes
+
+
+def frame_notes(frame, state: Optional[proto.ScopeState], desc: Optional[proto.Description]) -> List[str]:
+    """The texts of frame_note_items(), in words."""
+    return [text for _, text in frame_note_items(frame, state, desc)]
 
 
 def scope_status(state: Optional[proto.ScopeState], desc: Optional[proto.Description], frame=None) -> str:

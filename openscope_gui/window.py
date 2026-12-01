@@ -286,7 +286,6 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addAction(self.act_update)
         self.tools_menu = mb.addMenu("&Tools")
         self.tools_menu.addAction(self.act_console)
-        self.tools_menu.addAction(self.act_keys)
         self.tools_menu.menuAction().setVisible(False)
         m = mb.addMenu("&Help")
         m.addAction(self.act_about)
@@ -465,9 +464,8 @@ class MainWindow(QtWidgets.QMainWindow):
         f = self.scope.frame
         text = labels.scope_status(self.st, self.desc, f)
         self.sb_scope.setText(text)
-        warn = f is not None and any(n.startswith(("held record", "single record", "record taken",
-                                                   "trigger level outside", "the unit triggers on CH1"))
-                                     for n in self.frame_notes(f))
+        warn = f is not None and any(kind in labels.WARN_NOTE_KINDS
+                                     for kind, _ in labels.frame_note_items(f, self.st, self.desc))
         self.sb_scope.setStyleSheet("color:#eb5757; font-weight:bold" if warn else "")
         tip = []
         if f is not None:
@@ -485,11 +483,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sb_note.setToolTip(text)
 
     def _worker_event(self, e: Event) -> None:
-        """Typed worker events. The text of notes and jobs still comes by
-        `note` and `job_done` (status bar, --events)."""
+        """Typed worker events: one `event <kind> <text>` line in --events for
+        every kind (stage-342). The status bar text of notes and jobs still
+        comes by `note` and `job_done`."""
+        self._event(f"event {e.kind} {e.text}".rstrip())
         if e.kind in ("meter_blank", "meter_ok"):
             self.meter.set_blank(e.kind == "meter_blank")
-            self._event(f"event {e.kind} {e.text}".rstrip())
             # stage-275: a function change makes a blank period each time; its
             # note goes when the readings come back
             if e.kind == "meter_ok" and self.sb_note.toolTip().startswith("meter blank"):
