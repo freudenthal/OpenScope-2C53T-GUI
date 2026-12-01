@@ -24,8 +24,12 @@ for firmware without it. `set("probe", ch, f)` sets the probe;
 `set("coupling", ch, c)` the DC/AC relay (stage-352, API level 6). The window can
 choose the port (`set_port`, None = automatic) and go offline (`set_online`).
 `request_info()` collects the `openscope info` data for a dialog; `shell()`
-runs one debug-shell line, and refuses the I-40 commands (`cal restore`,
-`mem write`).
+runs one debug-shell line, and refuses the lines of the library's refuse list
+(`openscope.device.shell_refusal()`, stage-336: I-40, G-330, I-90) before they
+reach the job queue.
+
+Stage-338: a local file error (screenshot PNG, backup folder) is a failed job
+(`LocalFileError`), never a link loss: the device stays connected.
 
 NAKs are normal (NO_CAPTURE_DATA before the first capture, NOT_READY when no
 tear-free copy could be taken or the meter is blank — G-220, G-230): they are
@@ -91,7 +95,7 @@ import numpy as np
 from PySide6 import QtCore
 
 from openscope import proto
-from openscope.device import Device, DeviceError, Nak, Timeout
+from openscope.device import Device, DeviceError, Nak, Timeout, shell_refusal
 from openscope.link import NoDevice
 
 from .labels import Compat
@@ -123,8 +127,11 @@ NO_NEW_DATA = 0x0E      # stage-315: GET_WAVEFORM newer_than = the record in for
 # NAKs of GET_SIGGEN that mean "this firmware has no generator control"
 SIGGEN_ABSENT_NAKS = (0x01, 0x09)       # UNKNOWN_CMD, UNSUPPORTED
 METER_BLANK_NOTE = "meter blank: NOT_READY"
-# I-40: never sent to the unit, whatever the user types in the debug console.
-FORBIDDEN_SHELL = ("cal restore", "mem write")
+
+
+class LocalFileError(Exception):
+    """A file on this computer could not be written (stage-338). Not an
+    OSError, so link_lost() is False: the job fails, the link stays."""
 
 
 def link_lost(e: BaseException) -> bool:
@@ -143,9 +150,13 @@ def port_busy(detail: str) -> bool:
 
 
 def shell_refused(line: str) -> bool:
-    """True if `line` is an I-40 command (case and spacing ignored)."""
-    norm = " ".join(line.lower().split())
-    return any(norm == f or norm.startswith(f + " ") for f in FORBIDDEN_SHELL)
+    """True if the library refuses `line` (Device.shell()'s refuse list)."""
+    return shell_refusal(line) is not None
+
+
+def local_file_error(e: OSError, path=None) -> LocalFileError:
+    """`<path>: <error>` for a file error (the OS words without the repeated path)."""
+    return LocalFileError(f"{path if path is not None else e.filename}: {e.strerror or e}")
 
 
 @dataclass(frozen=True)
@@ -317,8 +328,9 @@ class Worker(QtCore.QThread):
         self._jobs.put(("info", None))
 
     def shell(self, line: str) -> None:
-        if shell_refused(line):
-            raise ValueError(f"'{line}' is never sent to the unit (I-40)")
+        why = shell_refusal(line)
+        if why is not None:
+            raise ValueError(f"refused: '{line}' is never sent to the unit ({why}); nothing was sent")
         self._jobs.put(("shell", line))
 
     def stop(self, wait_ms: int = 5000) -> bool:
@@ -638,6 +650,8 @@ class Worker(QtCore.QThread):
                 hint = (getattr(proto, "NAK_HINTS_BY_CMD", {}).get((e.cmd, name))
                         or proto.NAK_HINTS.get(name, ""))
                 self._done(job, False, f"{what}refused: {name}: {hint}".rstrip(": "))
+            except LocalFileError as e:
+                self._done(job, False, str(e))      # stage-338: the link stays
             except Exception as e:
                 # Every job reports (review Q-5: a non-ASCII shell line raised
                 # UnicodeEncodeError and the job never ended). A link loss then
@@ -668,6 +682,15 @@ class Worker(QtCore.QThread):
                 self.dev, root=root,
                 progress=lambda part, done, total: self.backup_progress.emit(part, done, total),
                 cancel=lambda: self._halt.is_set() or self._backup_cancel.is_set())
+        except OSError as e:
+            # make_backup reads the unit first, then writes the folder. A file
+            # error names its file; a serial error (also an OSError) does not.
+            if e.filename is None:
+                self.backup_result.emit({"error": f"{type(e).__name__}: {e}"})
+                raise
+            err = local_file_error(e)
+            self.backup_result.emit({"error": str(err)})
+            raise err from e
         except Exception as e:
             self.backup_result.emit({"error": f"{type(e).__name__}: {e}"})
             raise
@@ -699,7 +722,10 @@ class Worker(QtCore.QThread):
                 self.dev.run_stop(True)     # a failed dump must not leave the scope stopped
         if held or hold:
             self._poll_state()
-        save_png(path, s.w, s.h, s.indexed4, scale=2)
+        try:
+            save_png(path, s.w, s.h, s.indexed4, scale=2)
+        except OSError as e:
+            raise local_file_error(e, path) from e
         crc = "transport CRC ok, screen changed during capture" if s.torn else "CRC ok"
         how = ", held" if held else (", Single record kept" if kept else "")
         self._done("screenshot", True, f"{path} ({s.w}x{s.h}, {crc}{how})")

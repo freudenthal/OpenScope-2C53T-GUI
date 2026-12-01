@@ -364,6 +364,73 @@ class TestWorker(unittest.TestCase):
         self.assertFalse(self.ev["job"][0][1])
         self.assertEqual(self.states(), ["connected"])
 
+    # ── stage-338: a local file error is a failed job, not a link loss ──
+    def test_screenshot_to_a_missing_folder_keeps_the_link(self):
+        dev = FakeDevice()
+        w = self.make(Opener(dev, NoDevice("x")))
+        w.step()
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "no_such_folder", "s.png")
+            w.screenshot(path)
+            w.step()
+            w.step()                                # polling goes on
+        job, ok, msg = self.ev["job"][0]
+        self.assertEqual((job, ok), ("screenshot", False))
+        self.assertTrue(msg.startswith(path + ": "), msg)
+        self.assertNotIn("Error", msg.split(": ", 1)[0])
+        self.assertEqual((w.stats["connects"], w.stats["losses"]), (1, 0))
+        self.assertEqual(self.states(), ["connected"])
+        self.assertEqual(w._state, "connected")
+        self.assertFalse(dev.closed)
+
+    def backup_raising(self, err):
+        from openscope import calbackup as cb
+
+        def fake_make(dev, root=None, progress=None, cancel=None, **kw):
+            raise err
+        res = []
+        orig = cb.make_backup
+        cb.make_backup = fake_make
+        try:
+            dev = FakeDevice()
+            w = self.make(Opener(dev, NoDevice("x")))
+            w.backup_result.connect(res.append)
+            w.step()
+            w.backup(None)
+            w.step()
+        finally:
+            cb.make_backup = orig
+        return w, dev, res
+
+    def test_backup_file_error_keeps_the_link(self):
+        path = os.path.join("backups", "0374920E", "cal.bin")
+        w, dev, res = self.backup_raising(PermissionError(13, "Permission denied", path))
+        self.assertEqual(res, [{"error": f"{path}: Permission denied"}])
+        self.assertEqual(self.ev["job"], [("backup", False, f"{path}: Permission denied")])
+        self.assertEqual((w.stats["connects"], w.stats["losses"]), (1, 0))
+        self.assertEqual(self.states(), ["connected"])
+        self.assertFalse(dev.closed)
+
+    def test_backup_error_without_a_filename_is_still_a_link_loss(self):
+        w, dev, res = self.backup_raising(OSError(5, "Input/output error"))
+        self.assertEqual(res, [{"error": "OSError: [Errno 5] Input/output error"}])
+        self.assertEqual(self.ev["job"][0][:2], ("backup", False))
+        self.assertEqual(w.stats["losses"], 1)
+        self.assertEqual(self.states(), ["connected", "disconnected"])
+        self.assertTrue(dev.closed)
+
+    def test_serial_and_link_errors_carry_no_filename(self):
+        """The stage-338 rule (filename set = a local file) holds for the port
+        errors the library raises."""
+        import serial
+        from openscope.link import FlushFailed, PortClosed
+        for e in (serial.SerialException("could not open port 'COM7'"),
+                  serial.SerialException("write failed: [Errno 5] Input/output error"),
+                  PortClosed(), FlushFailed("port lost after write: x")):
+            self.assertIsInstance(e, OSError)
+            self.assertIsNone(e.filename, repr(e))
+        self.assertIsNotNone(FileNotFoundError(2, "No such file or directory", "x").filename)
+
     # ── stage-085: scope sets, state, held screenshot ─────────────
     def test_each_set_calls_its_device_method_then_emits_the_state(self):
         dev = FakeDevice()

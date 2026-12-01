@@ -539,13 +539,85 @@ class TestFunctions(WindowCase):
         import numpy as np
         self.assertEqual(np.load(p)["samples"].shape, (1, 1, 1024))
 
-    def test_debug_console_refuses_i40(self):
-        for line in ("cal restore", "CAL  restore x", "mem write 0x20000000 1"):
-            self.assertTrue(shell_refused(line))
-            with self.assertRaises(ValueError):
+    def test_debug_console_refuses_the_library_list(self):
+        """stage-338: the list is the library's (Device.shell(), stage-336)."""
+        for line in ("cal restore", "CAL  restore x", "fpga configbb", "fpga reinit 0 100 600 c9",
+                     "mem write 0x20000000 1", "mem read 0x08006000 65"):
+            self.assertTrue(shell_refused(line), line)
+            with self.assertRaises(ValueError) as cm:
                 self.worker.shell(line)
-        self.assertFalse(shell_refused("version"))
-        self.assertEqual(self.jobs(), [])
+            self.assertIn(f"refused: '{line}' is never sent to the unit", str(cm.exception))
+        self.assertEqual(self.jobs(), [], "a refused line reached the job queue")
+        for line in ("fpga reinit", "version"):
+            self.assertFalse(shell_refused(line), line)
+            self.worker.shell(line)
+        self.assertEqual(self.jobs(), [("shell", "fpga reinit"), ("shell", "version")])
+
+    def test_save_waveform_to_a_missing_folder_is_a_note(self):
+        self.connect()
+        self.win._frame(frame())
+        path = os.path.join(self.tmp, "no_such_folder", "w.csv")
+        self.assertEqual(self.win.save_waveform(path), "")
+        self.assertTrue(self.win.sb_note.toolTip().startswith(f"Waveform not saved: {path}: "),
+                        self.win.sb_note.toolTip())
+        self.assertFalse(os.path.exists(os.path.dirname(path)))
+
+    def test_meter_log_to_a_missing_folder_leaves_the_button_off(self):
+        from unittest import mock
+        path = os.path.join(self.tmp, "no_such_folder", "m.csv")
+        m = self.win.meter
+        with mock.patch.object(QtWidgets.QFileDialog, "getSaveFileName", return_value=(path, "")):
+            for start in (lambda: m.log_btn.setChecked(True),       # the meter button
+                          lambda: m._toggle_log(True),
+                          self.win.act_meter_log.trigger):            # the menu action
+                start()
+                self.assertFalse(m.log_btn.isChecked())
+                self.assertFalse(self.win.act_meter_log.isChecked())
+                self.assertEqual(m.log_btn.text(), "Log CSV…")
+                self.assertTrue(m.log_label.text().startswith(f"cannot write {path}: "),
+                                m.log_label.text())
+                self.assertIsNone(m.model.log_file)
+
+    def test_start_meter_log_sets_button_and_menu(self):
+        path = os.path.join(self.tmp, "m.csv")
+        self.assertEqual(self.win.start_meter_log(path), path)
+        self.assertTrue(self.win.meter.log_btn.isChecked())
+        self.assertEqual(self.win.meter.log_btn.text(), "Stop log")
+        self.assertTrue(self.win.act_meter_log.isChecked())
+        self.win.meter.stop_log()
+        with self.assertRaises(OSError):
+            self.win.start_meter_log(os.path.join(self.tmp, "no_such_folder", "m.csv"))
+
+    def test_main_meter_log_to_a_missing_folder_is_exit_2(self):
+        import contextlib
+        import io
+        from unittest import mock
+        from openscope_gui import app as app_mod
+        ini = self.ini
+
+        class TmpSettings(QtCore.QSettings):       # never the user's own settings
+            def __init__(self, *a, **k):
+                super().__init__(ini, QtCore.QSettings.IniFormat)
+        wins = []
+
+        def make_window(*a, **k):
+            wins.append(MainWindow(*a, **k))
+            return wins[-1]
+        path = os.path.join(self.tmp, "no_such_folder", "m.csv")
+        err = io.StringIO()
+        with mock.patch.object(QtCore, "QSettings", TmpSettings), \
+                mock.patch.object(app_mod, "MainWindow", make_window), \
+                mock.patch.object(Worker, "start", side_effect=AssertionError("worker started")), \
+                contextlib.redirect_stderr(err):
+            rc = app_mod.main(["--meter-log", path])
+        self._wins = wins
+        self.assertEqual(rc, 2)
+        lines = err.getvalue().splitlines()
+        self.assertEqual(len(lines), 1, err.getvalue())
+        self.assertTrue(lines[0].startswith(f"openscope-gui: cannot write the meter log {path}: "))
+        self.assertNotIn("Traceback", err.getvalue())
+        self.assertFalse(wins[0].timer.isActive(), "the window was not closed")
+        self.assertFalse(wins[0].isVisible())
 
     def test_record_meter_menu_follows_the_meter_button(self):
         self.win.meter.log_btn.blockSignals(True)

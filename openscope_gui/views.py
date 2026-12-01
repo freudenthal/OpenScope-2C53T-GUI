@@ -756,7 +756,14 @@ class MeterView(QtWidgets.QWidget):
             if not path:
                 self.log_btn.setChecked(False)
                 return
-            self.start_log(path)
+            try:
+                self.start_log(path)
+            except OSError as e:            # stage-338: say so, and the button is off again
+                self.log_label.setText(f"cannot write {path}: {e.strerror or e}")
+                # toggled(False) runs the branch below (no file open: the label
+                # stays) and the window's menu action follows
+                self.log_btn.setChecked(False)
+                return
             self.log_btn.setText("Stop log")
         else:
             self.stop_log()

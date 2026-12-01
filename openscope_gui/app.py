@@ -16,7 +16,7 @@ import sys
 from PySide6 import QtCore, QtWidgets
 
 from openscope import proto
-from .window import KEYS, MainWindow  # noqa: F401  (re-exported for scripts)
+from .window import MainWindow
 from .worker import Worker
 
 
@@ -44,14 +44,13 @@ def main(argv=None) -> int:
     mask = proto.channel_mask(a.channels)
     win = MainWindow(worker, a.stats, a.events)
     if a.meter_log:
-        win.meter.start_log(a.meter_log)
-        win.meter.log_btn.blockSignals(True)
-        win.meter.log_btn.setChecked(True)
-        win.meter.log_btn.setText("Stop log")
-        win.meter.log_btn.blockSignals(False)
-        win.act_meter_log.blockSignals(True)
-        win.act_meter_log.setChecked(True)
-        win.act_meter_log.blockSignals(False)
+        try:
+            win.start_meter_log(a.meter_log)
+        except OSError as e:        # stage-338: one line, no traceback, before the worker starts
+            print(f"openscope-gui: cannot write the meter log {a.meter_log}: {e.strerror or e}",
+                  file=sys.stderr)
+            win.close()
+            return 2
     win.panel.set_channels(mask)
     worker.set_channels(mask)
     win.show()

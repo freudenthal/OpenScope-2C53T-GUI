@@ -626,8 +626,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self.meter.log_btn.setChecked(on)       # the meter view asks for the file
 
     def _meter_log_toggled(self, on: bool) -> None:
+        # The button's state, not `on`: when the log cannot start, the meter
+        # view unchecks the button inside the toggled(True) emission, so this
+        # slot sees toggled(False) first and then the stale toggled(True).
         self.act_meter_log.blockSignals(True)
-        self.act_meter_log.setChecked(on)
+        self.act_meter_log.setChecked(self.meter.log_btn.isChecked())
         self.act_meter_log.blockSignals(False)
 
     def _screenshot(self) -> None:
@@ -649,7 +652,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.save_waveform(path, flt)
 
     def save_waveform(self, path: str, flt: str = "") -> str:
-        """CSV or NPZ by the file type (the extension, else the chosen filter)."""
+        """CSV or NPZ by the file type (the extension, else the chosen filter).
+        Returns the path written, or "" when the file could not be written."""
         from openscope.cli import write_capture_csv, write_capture_npz
         ext = os.path.splitext(path)[1].lower()
         if ext not in (".csv", ".npz"):
@@ -657,12 +661,28 @@ class MainWindow(QtWidgets.QMainWindow):
             path += ext
         f = self.scope.frame
         cap = [(f.t_unix, list(f.waves))]
-        if ext == ".npz":
-            write_capture_npz(path, cap)
-        else:
-            write_capture_csv(path, cap)
+        try:
+            if ext == ".npz":
+                write_capture_npz(path, cap)
+            else:
+                write_capture_csv(path, cap)
+        except OSError as e:
+            self._note(f"Waveform not saved: {path}: {e.strerror or e}")
+            return ""
         self._note(f"Waveform saved: {path}")
         return path
+
+    def start_meter_log(self, path: str) -> str:
+        """Start the meter CSV log (--meter-log) and show it on the meter button
+        and the menu action. Raises OSError when the file cannot be written."""
+        used = self.meter.start_log(path)
+        for w, text in ((self.meter.log_btn, "Stop log"), (self.act_meter_log, None)):
+            w.blockSignals(True)
+            w.setChecked(True)
+            if text:
+                w.setText(text)
+            w.blockSignals(False)
+        return used
 
     def _grab(self, path: Optional[str] = None) -> None:
         path = path or time.strftime("gui_%Y%m%d_%H%M%S.png")
