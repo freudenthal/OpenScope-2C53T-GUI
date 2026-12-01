@@ -4,7 +4,8 @@ The spec, the build script and the wizard agree on the `firmware` folder; the
 README and SOURCE templates hold the required items and fill with no hole;
 the version is the same in pyproject.toml and __init__.py; the firmware gate
 refuses a -dirty name, a wrong product commit and a changed image; About shows
-the release's commits and bundled firmware.
+the release's commits and bundled firmware. Stage-343: the build script's
+-DryRun exits before any write; make_zip() and check_deps().
 """
 import importlib.util
 import json
@@ -50,8 +51,15 @@ class TestLayout(unittest.TestCase):
     def test_build_script_steps(self):
         ps = (PKG / "build_release.ps1").read_text(encoding="utf-8")
         for item in ("status", "--porcelain", "precheck", "deps", "PyInstaller", "openscope-gui.spec",
-                     "assemble", "SHA256SUMS.txt", '"0.2.0"', "releases", "--no-index"):
+                     "assemble", "SHA256SUMS.txt", "releases", "--no-index", "[switch]$DryRun",
+                     '"pip", "check"', "'--short'", "gui_commit", "-Version is required", "exit 4"):
             self.assertIn(item, ps)
+        self.assertNotIn("0.2.0", ps)                  # stage-343: -Version has no default
+        # the dry run exits before the first write (stamp, folders, pip)
+        dry = ps.index('if ($DryRun) {\n    Write-Host ""')
+        for write in ("New-Item -ItemType Directory -Force $Releases", "Remove-Item -Recurse",
+                      '"pip install"', "PyInstaller\" $Py"):
+            self.assertGreater(ps.index(write), dry, write)
         self.assertTrue(all(ord(c) < 128 for c in ps), "PowerShell 5.1 reads a file with no BOM as ANSI")
 
     def test_versions_equal(self):
@@ -79,9 +87,13 @@ class TestTemplates(unittest.TestCase):
         "Unzip", "usbser.inf", "Back up calibration", "Copy that folder to a second place",
         r"%LOCALAPPDATA%\OpenScope\backups", "Update firmware", "MENU", "reset button",
         "IAP", "openscope update", "FNIRSI file", "SmartScreen", "Run anyway",
-        "Volts are not calibrated across units", "DC volts only", "seam", "STOP",
-        "Math", "THIRD-PARTY-NOTICES.txt", "SOURCE.txt", "FPGA", "SHA256SUMS.txt",
+        "Volts are not calibrated across units", "Update over USB (no buttons)",
+        "capacitance", "Signal generator", "no DC", "upgrade screen",
+        "THIRD-PARTY-NOTICES.txt", "SOURCE.txt", "FPGA", "SHA256SUMS.txt",
     ]
+    # closed gaps (G-170, G-240, G-370) and old limits that must not come back
+    README_GONE = ["DC volts only", "3 % too high", "no control panel yet", "does not draw again",
+                   "Math function"]
     SOURCE_ITEMS = [
         "{product_commit}", "{product_url}", "{gui_commit}", "{gui_url}", "{at32_commit}",
         "{freertos_commit}", "{toolchain}", "make {build_target}", "Written offer",
@@ -92,6 +104,9 @@ class TestTemplates(unittest.TestCase):
         text = (PKG / "README.txt").read_text(encoding="utf-8")
         for item in self.README_ITEMS:
             self.assertIn(item, text)
+        for item in self.README_GONE:
+            self.assertNotIn(item, text)
+        self.assertTrue(all(ord(c) < 128 for c in text))
 
     def test_source_items(self):
         text = (PKG / "SOURCE.txt").read_text(encoding="utf-8")
@@ -120,6 +135,76 @@ class TestTemplates(unittest.TestCase):
             rt.fill("a {x} {y}", {"x": "1"})
         with self.assertRaises(rt.ReleaseError):
             rt.fill("a {x}", {"x": "1", "z": "2"})
+
+
+class TestZip(unittest.TestCase):
+    def _package(self, d):
+        pkg = Path(d) / "openscope-gui-9.9.9"
+        (pkg / rt.FIRMWARE_DIR).mkdir(parents=True)
+        (pkg / "openscope-gui.exe").write_bytes(b"exe")
+        (pkg / rt.FIRMWARE_DIR / "guest-coldtrace-abc1234.bin").write_bytes(b"image one")
+        (pkg / rt.FIRMWARE_DIR / "guest-coldtrace-def5678.bin").write_bytes(b"image two")
+        (pkg / rt.FIRMWARE_DIR / "guest-coldtrace-abc1234.bin.manifest.json").write_text("{}")
+        return pkg
+
+    def test_zip_and_sums(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as d:
+            pkg = self._package(d)
+            up = Path(d) / "upload"
+            up.mkdir()
+            z, sums = up / "p.zip", up / "SHA256SUMS.txt"
+            rt.make_zip(pkg, z, sums)
+            names = zipfile.ZipFile(z).namelist()
+            self.assertIn("openscope-gui-9.9.9/openscope-gui.exe", names)
+            self.assertEqual(len(names), 4)
+            lines = sums.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 3)              # the zip and one per firmware image
+            self.assertEqual(lines[0], f"{rt.sha256(z)}  p.zip")
+            img = pkg / rt.FIRMWARE_DIR / "guest-coldtrace-abc1234.bin"
+            self.assertIn(f"{rt.sha256(img)}  openscope-gui-9.9.9/firmware/guest-coldtrace-abc1234.bin", lines)
+            self.assertTrue(lines[2].endswith("/firmware/guest-coldtrace-def5678.bin"))
+            self.assertNotIn(b"\r\n", sums.read_bytes())
+
+    def test_zip_is_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as d:
+            pkg = self._package(d)
+            z = Path(d) / "p.zip"
+            z.write_bytes(b"old")
+            with self.assertRaisesRegex(rt.ReleaseError, "never overwritten"):
+                rt.make_zip(pkg, z, Path(d) / "SHA256SUMS.txt")
+            self.assertEqual(z.read_bytes(), b"old")
+            self.assertFalse((Path(d) / "SHA256SUMS.txt").exists())
+
+
+class TestDeps(unittest.TestCase):
+    def test_no_checkout_cannot_be_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            why = rt.check_deps(Path(d))
+        self.assertEqual(len(why), 2)
+        self.assertTrue(all(w.startswith("cannot read the commit of") for w in why), why)
+
+    def _run(self, heads):
+        def run(cmd, **kw):
+            sub = Path(cmd[2]).name
+            return mock.Mock(stdout=heads[sub] + "\n")
+        return run
+
+    def test_matching_commits(self):
+        heads = {"at32f403a_lib": rt.BUILD_DEPS["at32_commit"], "FreeRTOS": rt.BUILD_DEPS["freertos_commit"]}
+        import subprocess
+        with mock.patch.object(subprocess, "run", side_effect=self._run(heads)) as run:
+            self.assertEqual(rt.check_deps(Path("product")), [])
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args[0][0][:2], ["git", "-C"])
+
+    def test_other_commit(self):
+        heads = {"at32f403a_lib": "1" * 40, "FreeRTOS": rt.BUILD_DEPS["freertos_commit"]}
+        import subprocess
+        with mock.patch.object(subprocess, "run", side_effect=self._run(heads)):
+            why = rt.check_deps(Path("product"))
+        self.assertEqual(len(why), 1)
+        self.assertIn("is at 1111111", why[0])
 
 
 class TestNotices(unittest.TestCase):

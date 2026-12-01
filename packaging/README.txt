@@ -57,7 +57,24 @@ firmware updates over USB. You do not need Python.
 ----------------------
 
   Device > Update firmware... (or the "Update firmware..." button on the yellow
-  line). The wizard uses the image in the firmware folder of this package and:
+  line). The wizard uses the image in the firmware folder of this package.
+
+  Update over USB (no buttons): when the OpenScope firmware on the unit says
+  that it can install an image by itself, the first page of the wizard shows
+  the box "Update over USB (no buttons)", ticked at first. The wizard then:
+
+  1. checks the unit and the image;
+  2. makes a backup and checks it (it does not go on without a good backup);
+  3. sends the image over the USB cable. The unit installs it and starts
+     again by itself (about 15 seconds with a dark or still screen). Do not
+     unplug the unit and do not press a key;
+  4. shows the result: the firmware against the image, and the calibration
+     before and after.
+
+  If the unit does not start after an update over USB, see 5, then use the
+  wizard again with the box not ticked.
+
+  With upgrade mode (the box is not there, or you untick it), the wizard:
 
   1. checks the unit and the image;
   2. makes a backup and checks it (it does not go on without a good backup);
@@ -109,23 +126,27 @@ firmware updates over USB. You do not need Python.
 
   * Volts are not calibrated across units. The scale in volts comes from the
     measurements of one unit. On another unit some ranges were wrong by up to
-    67 %. Use the volts only to compare signals on your own unit. The plot
+    68 %. Use the volts only to compare signals on your own unit. The plot
     shows raw ADC counts.
-  * The meter reads DC volts only in this firmware.
-  * Not all time/div settings are measured. The window hides the settings with
-    no measured value (View > Show uncalibrated settings shows them).
-  * At the slowest time/div settings the frequency from one record can be
-    about 3 % too high (the records have a seam).
-  * A setting changed just after a change from the slowest time/div can be
-    refused one time ("not ready"). Do it again.
-  * In STOP, or after a Single capture, the unit's screen does not draw again,
-    but its keys still change settings. Press RUN (or Run in the window) and
-    set the trigger to Auto to see the screen again.
+  * The fastest time/div settings could not be measured on our bench: their
+    times are marked as approximate. A setting with no value at all is hidden
+    (View > Show uncalibrated settings shows it).
+  * The meter was checked on DC volts, AC volts, resistance, continuity and
+    diode. Current (mA and A), capacitance and temperature were not checked
+    on any unit: there the reading can be wrong or show ---.
+  * Signal generator: only sine and square were checked with an instrument.
+    The amplitude is about 3 % high (3.0 V gives about 3.09 V). There is no DC
+    offset: the output goes from 0 V to the amplitude. Above 37 Hz the
+    frequency moves in steps (about 42 Hz at 10 kHz).
+  * Trigger Single: just after you arm it, the unit can miss an edge for a
+    short time (a few tenths of a second; longer at slow time/div settings).
   * An open settings menu on the unit does not show a change made from the
     computer until you open the menu again.
-  * The Math function on the unit's screen does not work (it shows for one
-    or two frames).
-  * The Multimeter and Signal generator tabs have no control panel yet.
+  * After the first install from the FNIRSI firmware, the first restart can
+    show the upgrade screen or the IAP drive. Press the reset button in the
+    small hole once more.
+  * Now and then the calibration backup at the start of an update is slow and
+    the update stops before it writes anything. Run the update again.
 
 
 8. Licences and source

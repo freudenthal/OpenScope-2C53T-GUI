@@ -1,12 +1,13 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "openscope-gui"
 version = "0.2.0"
 description = "Desktop instrument window for the OpenScope 2C53T (PySide6 + pyqtgraph)"
-license = { text = "GPL-3.0-or-later" }
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 requires-python = ">=3.9"
 # `openscope` is the host library in the firmware repository
 # (OpenScope-2C53T/tools/openscope_host). It is not on PyPI: install it first,
@@ -17,7 +18,7 @@ dependencies = ["openscope>=0.8.0", "PySide6-Essentials", "pyqtgraph>=0.14", "nu
 openscope-gui = "openscope_gui.app:main"
 
 [tool.setuptools]
-packages = ["openscope_gui"]
+packages = ["openscope_gui", "openscope_gui.pictures"]
 
 [tool.setuptools.package-data]
-openscope_gui = ["pictures/*.svg"]
+"openscope_gui.pictures" = ["*.svg"]

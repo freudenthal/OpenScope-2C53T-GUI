@@ -22,22 +22,30 @@ pip install -e .
 openscope-gui            # or: python -m openscope_gui.app
 ```
 
-The `openscope` library is not on PyPI. Install it from your firmware checkout before this
-package. The GUI needs a firmware build with the same protocol version as the library.
+The firmware and the `openscope` library come from the `local/usb-link` branch of
+OpenScope-2C53T. The library is not on PyPI: install it from your firmware checkout before this
+package. The minimum library version is the `openscope>=` entry in `pyproject.toml`. The GUI
+needs a firmware build with the same protocol version as the library. Older firmware works
+with fewer functions (the window says which); the update over USB with no key presses needs
+API level 5 on the unit.
 
 ## The window
 * **Tabs are the unit's modes:** Oscilloscope, Multimeter, Signal generator. Click a tab and the
   unit goes to that mode. Press MENU on the unit and the window goes to the matching tab (it
   sends nothing for that). While the unit shows its Settings menu, a line over the tabs says so.
 * **Control panel** (right; one panel per tab). Oscilloscope: Run/Stop, Single (trigger Single,
-  then run), the channels to show, time/div, volts/div and probe ×1/×10 per channel, trigger
-  mode, edge, source and level. The lists show practical values from the unit's own description
+  then run), the channels to show, time/div, volts/div, probe ×1/×10 and DC/AC coupling per
+  channel (coupling needs API level 6), trigger mode, edge, source and level. The lists show practical values from the unit's own description
   (`openscope describe`): "2.56 ms/div", "26 V/div" (probe included), "≈" for provisional values.
   Settings with no calibrated value are hidden; View ▸ Show uncalibrated settings lists them.
   The level is in volts on the source channel, relative to the middle of the screen (in percent
   of the screen on a range with no volts meaning). Codes (timebase code, range, register value)
   are in the tooltips only. The panel shows the state the unit reports back after each set, never
-  the value it asked for. The Signal generator panel comes in a later stage.
+  the value it asked for.
+* **Signal generator panel** (API level 3): waveform, frequency, amplitude and duty cycle, each
+  sent when its edit is finished; the tab shows the values in force and a preview of two
+  periods. The output button shows the output state that the unit reports; a click switches
+  only the output, and the window never switches the output on by itself.
 * **Multimeter panel:** the meter functions that the firmware marks usable (DC voltage, AC
   voltage, resistance, continuity and diode on API level 2 firmware), by name. A click selects
   the function on the unit; the item shows "changing…" until a reading of that function comes
@@ -69,7 +77,8 @@ options: `--stats CSV` (rates once a second), `--events TXT`, `--meter-log CSV`,
 timer draws.
 
 ## Back up and update
-The library (`openscope` 0.8.0 or later) does the work; the window only guides it.
+The library (`openscope`, the version that `pyproject.toml` names) does the work; the window
+only guides it.
 
 * **Device ▸ Back up calibration…** reads the unit's calibration page and saves it in a folder
   per unit (`%LOCALAPPDATA%\OpenScope\backups\<unit ID>\<time>`). The dialog shows the
@@ -119,11 +128,17 @@ one-folder build (`packaging/openscope-gui.spec`), the bundled firmware image wi
 and `SOURCE.txt` in `firmware\`, `LICENSE.txt`, `THIRD-PARTY-NOTICES.txt` and the end-user
 `README.txt` (`packaging/README.txt`). It needs a build venv with PyInstaller, both
 repositories with no changes, and a `guest-coldtrace` image of the product HEAD with its
-manifest. Output: `<workspace>\releases\openscope-gui-<version>\` and
-`openscope-gui-<version>-upload\` (zip and `SHA256SUMS.txt`).
+manifest (`images\guest-coldtrace-<git rev-parse --short HEAD>.bin`, or `-Image`). The build
+venv's packages are in `packaging/requirements-build.txt`; after the install the script runs
+`pip check`. Output: `<workspace>\releases\openscope-gui-<version>\` and
+`openscope-gui-<version>-upload\` (zip and `SHA256SUMS.txt`). `-Version` is required. An
+existing package of that version stops the build; `-Force` makes it again only when its
+`build_info.json` names the GUI HEAD. `-DryRun` runs the checks (trees, versions, image,
+output folders), prints the values, writes nothing and exits 0, or 4 with the problems.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging\build_release.ps1 -Version 0.2.0
+powershell -ExecutionPolicy Bypass -File packaging\build_release.ps1 -Version <version> -DryRun
+powershell -ExecutionPolicy Bypass -File packaging\build_release.ps1 -Version <version>
 ```
 
 ## Layers
@@ -133,6 +148,9 @@ powershell -ExecutionPolicy Bypass -File packaging\build_release.ps1 -Version 0.
 | `window.py` | tabs, menus, toolbar, docks |
 | `scope_panel.py` | Oscilloscope control panel |
 | `meter_panel.py` | Multimeter control panel (function list, Hold, Relative, min/max/average) |
+| `siggen_panel.py` | Signal generator tab and control panel (preview, output button) |
+| `siggen_tables.py` | the stock waveform tables for the preview (generated) |
+| `panels.py` | the panel interface and the "send when the edit is finished" helper |
 | `dialogs.py` | Device information, Debug console, About |
 | `update_wizard.py` | calibration backup dialog, firmware update wizard and its runner thread |
 | `labels.py` | practical-unit text from the unit's description |
@@ -146,6 +164,9 @@ python tests/test_gui_worker.py   # reader thread vs a fake Device (skipped with
 python tests/test_gui_views.py    # FFT/period helpers, cursor readout, meter CSV (offscreen Qt)
 python tests/test_gui_app.py      # the window offscreen: tabs = modes, panel, no codes visible, settings kept
 python tests/test_gui_update.py   # banner cases, backup job, the update wizard with a fake flow and drive
+python tests/test_gui_panels.py   # the panel interface, send-once edits, reported values (offscreen Qt)
+python tests/test_gui_siggen.py   # Signal generator preview, words and tab with an unstarted worker
+python tests/test_release.py      # release package: build script, templates, firmware gate, zip, About
 python -m unittest discover -s tests -t tests   # all of them
 ```
 If `openscope` is not installed, the suites find it in `../OpenScope-2C53T/tools/openscope_host`,
