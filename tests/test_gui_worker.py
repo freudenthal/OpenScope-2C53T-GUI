@@ -553,6 +553,16 @@ class TestWorker(unittest.TestCase):
         loop = QtCore.QEventLoop()
         w.frame.connect(lambda f: loop.quit() if len(self.ev["frame"]) >= 20 else None)
         QtCore.QTimer.singleShot(5000, loop.quit)
+        # Delete the objects that earlier suites left to deleteLater() BEFORE the
+        # thread runs. In a full discover the window suites leave ~13 000 widgets
+        # whose deferred delete runs in the first real event loop, which is this
+        # loop.exec(). Deleting QObjects that have lambda connections on this
+        # thread while the worker thread runs Python flat out (status_s = idle_s
+        # = 0) can deadlock PySide6 on Windows: both threads stop at 0 % CPU,
+        # this one inside exec(), so the 5 s timer never fires and the run never
+        # ends (the stage-338/342 hangs). Repro: test_gui_app then this test
+        # hung 10 runs in 12 without this line, 0 in 52 with it.
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
         t0 = time.monotonic()
         w.start()
         loop.exec()
